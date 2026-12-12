@@ -1,9 +1,11 @@
 package com.example.configproto.store;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -13,7 +15,8 @@ import java.util.Optional;
  */
 public final class InMemoryConfigStore {
 
-    public record Revision(long number, JsonNode document) {
+    /** @param writtenBy Schema-Version des Clients, der diese Revision geschrieben hat */
+    public record Revision(long number, JsonNode document, int writtenBy, Instant writtenAt) {
         public Revision {
             document = document.deepCopy();
         }
@@ -28,7 +31,7 @@ public final class InMemoryConfigStore {
     }
 
     private final int historyLimit;
-    private final Map<String, Deque<Revision>> configs = new HashMap<>();
+    private final Map<String, Deque<Revision>> configs = new LinkedHashMap<>();
     private long nextId = 1;
 
     public InMemoryConfigStore(int historyLimit) {
@@ -38,9 +41,9 @@ public final class InMemoryConfigStore {
         this.historyLimit = historyLimit;
     }
 
-    public synchronized Created create(JsonNode document) {
+    public synchronized Created create(JsonNode document, int writtenBy) {
         String id = "cfg-" + nextId++;
-        Revision first = new Revision(1, document);
+        Revision first = new Revision(1, document, writtenBy, Instant.now());
         Deque<Revision> history = new ArrayDeque<>();
         history.addLast(first);
         configs.put(id, history);
@@ -50,6 +53,17 @@ public final class InMemoryConfigStore {
     public synchronized Optional<Revision> current(String id) {
         Deque<Revision> history = configs.get(id);
         return history == null ? Optional.empty() : Optional.of(history.peekLast());
+    }
+
+    /** Alle Config-IDs in der Reihenfolge, in der sie angelegt wurden. */
+    public synchronized List<String> ids() {
+        return List.copyOf(configs.keySet());
+    }
+
+    /** Alle noch vorgehaltenen Revisionen, älteste zuerst; leer, wenn die Config nicht existiert. */
+    public synchronized List<Revision> history(String id) {
+        Deque<Revision> history = configs.get(id);
+        return history == null ? List.of() : List.copyOf(history);
     }
 
     /** Revision aus der Historie; leer, wenn unbekannt oder bereits aus der Historie gefallen. */
@@ -62,7 +76,7 @@ public final class InMemoryConfigStore {
     }
 
     /** Hängt eine neue Revision an; {@code expectedCurrent} sichert gegen verlorene Updates ab. */
-    public synchronized Revision append(String id, long expectedCurrent, JsonNode document) {
+    public synchronized Revision append(String id, long expectedCurrent, JsonNode document, int writtenBy) {
         Deque<Revision> history = configs.get(id);
         if (history == null) {
             throw new ConfigNotFoundException(id);
@@ -71,7 +85,7 @@ public final class InMemoryConfigStore {
         if (current != expectedCurrent) {
             throw new IllegalStateException("Revision von " + id + " ist " + current + ", erwartet " + expectedCurrent);
         }
-        Revision next = new Revision(current + 1, document);
+        Revision next = new Revision(current + 1, document, writtenBy, Instant.now());
         history.addLast(next);
         while (history.size() > historyLimit) {
             history.removeFirst();

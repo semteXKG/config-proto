@@ -5,7 +5,7 @@ Spezifikation: [SPEC.md](SPEC.md), Arbeitsregeln: [CLAUDE.md](CLAUDE.md).
 
 ```
 ./gradlew build         # Build + alle Tests (Windows: .\gradlew build)
-./gradlew bootRun       # API auf http://localhost:8080
+./gradlew bootRun       # API und Datenbrowser auf http://localhost:8080
 ```
 
 Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wrapper.
@@ -17,7 +17,32 @@ Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wra
 | `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `FieldDeclaration`, `DeclaredMigration` (leitet Migrationen ab), `Migration` (eigener Code), `EnumMapping`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
 | `schema/example/` | Beispiel-Schema v1–v3 aus SPEC.md |
 | `store/` | In-Memory-Store mit begrenzter Revisionshistorie (ETag = Revisionsnummer) |
-| `api/` | Controller, `ConfigService`, Fehler-Mapping, `config.*`-Properties |
+| `api/` | Controller, `ConfigService`, Fehler-Mapping, `config.*`-Properties, `BrowserController` |
+| `resources/static/` | Datenbrowser (HTML, CSS, JavaScript ohne Build-Schritt) |
+
+## Datenbrowser
+
+Läuft mit der App unter <http://localhost:8080/> und aktualisiert sich selbst:
+
+- **Schemas:** alle Versionen nebeneinander, jede Zeile zeigt ein Feld über die Versionen hinweg
+  (`host` + `port` → `url`) mit Typ, Default, Mapping und Art der Migration.
+- **Configs:** Verlauf mit den Änderungen jeder Revision und der Version, über die geschrieben wurde. Darunter der
+  Stand, wie ihn jede Version sieht, mit Markierung für Defaults und unvollständig sichtbare Werte.
+- **Ändern / Neue Config:** schreibt über die normale API als Client einer beliebigen Version, auch mit If-Match auf
+  eine alte Revision. Konflikte (409) und Ablehnungen (422) werden im Klartext angezeigt.
+
+Die Daten dafür kommen von `/browser/schemas` und `/browser/configs[/{id}]`. Diese Endpunkte sind nur für Menschen
+gedacht, nicht Teil der Client-API, und wie der ganze Prototyp ohne Zugriffsschutz.
+
+## Was passiert mit weggelassenen Werten?
+
+| Aufruf | Weggelassenes Feld | `null` |
+|---|---|---|
+| `POST /configs` (neu) | wird nicht gespeichert; ein Default erscheint beim Lesen; Pflichtfeld → 422 | wie weggelassen; Pflichtfeld → 422 |
+| `PUT` / `PATCH` (bestehend) | bleibt unverändert | löscht ein optionales Feld bzw. setzt es auf den Default |
+
+Ausnahme sind Listen: Schickt ein Client `labels`, gilt die Liste als vollständig, fehlende Einträge werden gelöscht.
+Fehlt `labels` ganz, bleibt die Liste unverändert.
 
 ## Entscheidungen, wo SPEC.md Spielraum lässt
 

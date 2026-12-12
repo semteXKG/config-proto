@@ -47,7 +47,7 @@ public class ConfigService {
     public synchronized Result create(JsonNode body, int k) {
         lifecycle.checkWritable(k);
         WriteResult written = pipeline.write(null, null, body, k, policy);
-        Created created = store.create(written.document());
+        Created created = store.create(written.document(), k);
         return result(created.id(), created.revision(), k, false, List.of());
     }
 
@@ -72,7 +72,7 @@ public class ConfigService {
         if (written.noOp()) {
             return result(id, current, k, true, written.resolvedConflicts());
         }
-        Revision saved = store.append(id, current.number(), written.document());
+        Revision saved = store.append(id, current.number(), written.document(), k);
         return result(id, saved, k, false, written.resolvedConflicts());
     }
 

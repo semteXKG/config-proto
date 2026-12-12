@@ -106,6 +106,13 @@ public final class SchemaRegistry {
         return stable;
     }
 
+    /** Ob das Feld beim Schritt in diese Version eigenen Code braucht, statt aus der Deklaration abgeleitet zu sein. */
+    public boolean needsOwnMigration(String field, int version) {
+        SchemaVersion before = versions.get(version - 1);
+        return before != null && version(version).field(field)
+                .flatMap(f -> DeclaredMigration.reasonForOwnCode(f, before)).isPresent();
+    }
+
     private boolean isStable(String name, int inVersion, int k) {
         if (inVersion <= k) {
             return true;

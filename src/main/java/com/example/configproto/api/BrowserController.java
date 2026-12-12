@@ -1,0 +1,195 @@
+package com.example.configproto.api;
+
+import com.example.configproto.engine.DefaultSpec;
+import com.example.configproto.engine.DocPath;
+import com.example.configproto.engine.FieldDeclaration;
+import com.example.configproto.engine.FieldType;
+import com.example.configproto.engine.Json;
+import com.example.configproto.engine.JsonDiff;
+import com.example.configproto.engine.Op;
+import com.example.configproto.engine.SchemaRegistry;
+import com.example.configproto.engine.SchemaVersion;
+import com.example.configproto.engine.VersionLifecycle;
+import com.example.configproto.engine.WritePipeline;
+import com.example.configproto.store.ConfigNotFoundException;
+import com.example.configproto.store.InMemoryConfigStore;
+import com.example.configproto.store.InMemoryConfigStore.Revision;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Daten für den Datenbrowser (Seite unter {@code /}): Schemas mit allen Deklarationen, Configs mit Historie. Nur
+ * lesend und kein Teil der Client-API aus SPEC.md; geschrieben wird auch aus dem Browser über {@code /configs}.
+ * Zeigt bewusst auch Versionen im Status GONE.
+ */
+@RestController
+@RequestMapping("/browser")
+public class BrowserController {
+
+    private final SchemaRegistry registry;
+    private final VersionLifecycle lifecycle;
+    private final WritePipeline pipeline;
+    private final InMemoryConfigStore store;
+
+    public BrowserController(SchemaRegistry registry, VersionLifecycle lifecycle, WritePipeline pipeline,
+                             InMemoryConfigStore store) {
+        this.registry = registry;
+        this.lifecycle = lifecycle;
+        this.pipeline = pipeline;
+        this.store = store;
+    }
+
+    @GetMapping("/schemas")
+    ArrayNode schemas() {
+        ArrayNode out = Json.array();
+        for (SchemaVersion v : registry.versions()) {
+            ObjectNode entry = out.addObject()
+                    .put("version", v.number())
+                    .put("major", v.major())
+                    .put("latest", v.number() == registry.latestVersion())
+                    .put("status", lifecycle.policy(v.number()).status().name());
+            ArrayNode fields = entry.putArray("fields");
+            v.fields().forEach(f -> fields.add(describe(f, v.number())));
+        }
+        return out;
+    }
+
+    @GetMapping("/configs")
+    ArrayNode configs() {
+        ArrayNode out = Json.array();
+        for (String id : store.ids()) {
+            store.current(id).ifPresent(r -> out.addObject()
+                    .put("id", id)
+                    .put("revision", r.number())
+                    .set("name", r.document().path("name")));
+        }
+        return out;
+    }
+
+    @GetMapping("/configs/{id}")
+    ObjectNode config(@PathVariable String id) {
+        List<Revision> history = store.history(id);
+        if (history.isEmpty()) {
+            throw new ConfigNotFoundException(id);
+        }
+        ObjectNode out = Json.object().put("id", id);
+        ArrayNode revisions = out.putArray("revisions");
+        for (int i = history.size() - 1; i >= 0; i--) {
+            revisions.add(describe(history.get(i), i > 0 ? history.get(i - 1) : null));
+        }
+        return out;
+    }
+
+    /** @param previous Vorgänger, {@code null} bei der ersten oder ältesten noch vorgehaltenen Revision */
+    private ObjectNode describe(Revision revision, Revision previous) {
+        JsonNode stored = revision.document();
+        ObjectNode out = Json.object()
+                .put("number", revision.number())
+                .put("writtenBy", revision.writtenBy())
+                .put("writtenAt", revision.writtenAt().toString());
+        out.set("stored", stored);
+        if (previous != null) {
+            ArrayNode changes = out.putArray("changes");
+            for (Op op : JsonDiff.diff(previous.document(), stored)) {
+                ObjectNode change = changes.addObject().put("path", op.path().toString());
+                setIfPresent(change, "from", op.from());
+                setIfPresent(change, "to", op.to());
+            }
+        }
+        ArrayNode views = out.putArray("views");
+        registry.versions().forEach(v -> views.add(view(stored, v)));
+        return out;
+    }
+
+    private ObjectNode view(JsonNode stored, SchemaVersion version) {
+        int k = version.number();
+        ObjectNode raw = registry.toVersion(stored, k);
+        ObjectNode document = pipeline.view(stored, k);
+        ObjectNode out = Json.object().put("version", k);
+        out.set("document", document);
+
+        ArrayNode defaults = out.putArray("defaults");
+        document.fieldNames().forEachRemaining(name -> {
+            if (!raw.has(name)) {
+                defaults.add(name);
+            }
+        });
+
+        // Felder, die vK zwar sieht, aus denen sich der gespeicherte Wert aber nicht wiederherstellen lässt
+        ArrayNode incomplete = out.putArray("incomplete");
+        ObjectNode roundTrip = registry.toLatest(raw, k);
+        for (FieldDeclaration f : registry.latest().fields()) {
+            if (!Json.same(roundTrip.get(f.name()), stored.get(f.name()))) {
+                registry.clientPaths(DocPath.ROOT.field(f.name()), k).stream()
+                        .filter(version::has)
+                        .forEach(incomplete::add);
+            }
+        }
+        return out;
+    }
+
+    private ObjectNode describe(FieldDeclaration f, int version) {
+        ObjectNode out = describeNested(f)
+                .put("since", f.since())
+                .put("down", f.down().kind().name())
+                .put("downRule", f.down().rule())
+                .put("creatableFromOlder", f.creatableFromOlder())
+                .put("enumOverwritableFromOlder", f.enumOverwritableFromOlder())
+                .put("ownMigration", registry.needsOwnMigration(f.name(), version));
+        if (f.defaultSpec() instanceof DefaultSpec.Static s) {
+            out.set("default", s.value());
+        } else if (f.defaultSpec() instanceof DefaultSpec.Derived d) {
+            out.put("derived", d.rule());
+        }
+        ArrayNode replaces = out.putArray("replaces");
+        f.replaces().forEach(replaces::add);
+        putMapping(out, "enumDownMapping", f.enumDownMapping());
+        putMapping(out, "enumUpMapping", f.enumUpMapping());
+        return out;
+    }
+
+    private static ObjectNode describeNested(FieldDeclaration f) {
+        ObjectNode out = Json.object().put("name", f.name()).put("required", f.required());
+        out.set("type", describe(f.type()));
+        return out;
+    }
+
+    private static ObjectNode describe(FieldType type) {
+        ObjectNode out = Json.object();
+        switch (type) {
+            case FieldType.StringType s -> out.put("kind", "string");
+            case FieldType.IntType i -> out.put("kind", "int");
+            case FieldType.EnumType e -> {
+                ArrayNode values = out.put("kind", "enum").putArray("values");
+                e.values().forEach(values::add);
+            }
+            case FieldType.ObjectType o -> {
+                ArrayNode fields = out.put("kind", "object").putArray("fields");
+                o.fields().forEach(f -> fields.add(describeNested(f)));
+            }
+            case FieldType.ArrayType a -> out.put("kind", "array").set("element", describe(a.element()));
+        }
+        return out;
+    }
+
+    private static void putMapping(ObjectNode out, String name, Map<String, String> mapping) {
+        if (!mapping.isEmpty()) {
+            ObjectNode node = out.putObject(name);
+            mapping.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(e -> node.put(e.getKey(), e.getValue()));
+        }
+    }
+
+    private static void setIfPresent(ObjectNode out, String name, JsonNode value) {
+        if (!Json.isAbsent(value)) {
+            out.set(name, value);
+        }
+    }
+}
