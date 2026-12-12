@@ -1,13 +1,13 @@
 package com.example.configproto.api;
 
-import com.example.configproto.api.SchemaCatalog.Snapshot;
+import com.example.configproto.api.SchemaCatalog.Schema;
 import com.example.configproto.engine.Conflict;
 import com.example.configproto.engine.ConflictPolicy;
 import com.example.configproto.engine.MergePatch;
 import com.example.configproto.engine.SchemaUpgrade;
 import com.example.configproto.engine.UnprocessableException;
 import com.example.configproto.engine.UnprocessableException.Kind;
-import com.example.configproto.engine.VersionLifecycle;
+import com.example.configproto.engine.VersionPolicy;
 import com.example.configproto.engine.Violation;
 import com.example.configproto.engine.WritePipeline;
 import com.example.configproto.engine.WriteResult;
@@ -32,8 +32,36 @@ import org.springframework.stereotype.Service;
 @Service
 public class ConfigService {
 
-    public record Result(String id, long revision, int version, JsonNode body, boolean noOp,
-                         ConflictPolicy policy, List<Conflict> resolvedConflicts) {
+    /**
+     * Was der Client über sich angibt.
+     *
+     * @param schema  ID des Schemas; beim Anlegen nötig, sonst {@code null} oder das Schema der Config
+     * @param version Schema-Version, {@code null} für die neueste
+     */
+    public record Client(String schema, Integer version) {
+    }
+
+    /** @param versionPolicy Status der Version, in der geantwortet wird */
+    public record Result(String id, String schema, int version, VersionPolicy versionPolicy, long revision,
+                         JsonNode body, boolean noOp, ConflictPolicy policy, List<Conflict> resolvedConflicts) {
+    }
+
+    /** Schema und Version, in denen ein Aufruf arbeitet. */
+    private record Context(Schema schema, int version) {
+
+        static Context of(Schema schema, Client client) {
+            return new Context(schema, client.version() == null ? schema.registry().latestVersion() : client.version());
+        }
+
+        Context readable() {
+            schema.lifecycle().checkReadable(version);
+            return this;
+        }
+
+        Context writable() {
+            schema.lifecycle().checkWritable(version);
+            return this;
+        }
     }
 
     private static final Logger log = LoggerFactory.getLogger(ConfigService.class);
@@ -48,47 +76,79 @@ public class ConfigService {
         this.policy = properties.conflictPolicy();
     }
 
-    public synchronized Result read(String id, int k) {
-        lifecycle().checkReadable(k);
-        Revision current = current(id);
-        return result(id, current, k, false, List.of());
+    public synchronized Result read(String id, Client client) {
+        Context context = contextOf(id, client).readable();
+        return result(id, current(id), context, false, List.of());
     }
 
-    public synchronized Result create(JsonNode body, int k) {
-        lifecycle().checkWritable(k);
-        WriteResult written = pipeline().write(null, null, body, k, policy);
-        Created created = store.create(written.document(), k);
-        return result(created.id(), created.revision(), k, false, List.of());
+    public synchronized Result create(JsonNode body, Client client) {
+        Context context = Context.of(schemaForNewConfig(client), client).writable();
+        Schema schema = context.schema();
+        WriteResult written = schema.pipeline().write(null, null, body, context.version(), policy);
+        Created created = store.create(schema.id(), written.document(), context.version());
+        return result(created.id(), created.revision(), context, false, List.of());
     }
 
-    public synchronized Result replace(String id, JsonNode body, int k, String ifMatch) {
-        lifecycle().checkWritable(k);
-        Revision current = current(id);
-        Revision base = resolveIfMatch(id, ifMatch, current);
-        return write(id, current, base, body, k);
-    }
-
-    public synchronized Result patch(String id, JsonNode patch, int k, String ifMatch) {
-        lifecycle().checkWritable(k);
+    public synchronized Result replace(String id, JsonNode body, Client client, String ifMatch) {
+        Context context = contextOf(id, client).writable();
         Revision current = current(id);
         Revision base = resolveIfMatch(id, ifMatch, current);
-        JsonNode body = MergePatch.applyMarkingDeletes(pipeline().view(base.document(), k), patch);
-        return write(id, current, base, body, k);
+        return write(id, current, base, body, context);
+    }
+
+    public synchronized Result patch(String id, JsonNode patch, Client client, String ifMatch) {
+        Context context = contextOf(id, client).writable();
+        Revision current = current(id);
+        Revision base = resolveIfMatch(id, ifMatch, current);
+        JsonNode view = context.schema().pipeline().view(base.document(), context.version());
+        return write(id, current, base, MergePatch.applyMarkingDeletes(view, patch), context);
+    }
+
+    private Schema schemaForNewConfig(Client client) {
+        if (client.schema() == null) {
+            throw new BadRequestException("Beim Anlegen muss der Header " + ConfigController.SCHEMA_HEADER
+                    + " das Schema nennen. Vorhanden: " + schemas.ids());
+        }
+        return schemas.find(client.schema()).orElseThrow(() -> new BadRequestException(
+                "Schema '" + client.schema() + "' gibt es nicht. Vorhanden: " + schemas.ids()));
+    }
+
+    /** Das Schema ergibt sich aus der Config. Nennt der Client ein anderes, spricht er die falsche Config an. */
+    private Context contextOf(String id, Client client) {
+        Schema schema = schemaOf(id);
+        if (client.schema() != null && !client.schema().equals(schema.id())) {
+            throw new BadRequestException("Config " + id + " gehört zu Schema '" + schema.id() + "', nicht zu '"
+                    + client.schema() + "'");
+        }
+        return Context.of(schema, client);
+    }
+
+    /** Aktueller Stand des Schemas, zu dem die Config gehört. */
+    Schema schemaOf(String id) {
+        String schema = store.schemaOf(id).orElseThrow(() -> new ConfigNotFoundException(id));
+        return schemas.find(schema).orElseThrow(() -> new IllegalStateException("Schema " + schema + " fehlt"));
     }
 
     /**
-     * Nimmt eine neue neueste Version auf und hebt alle gespeicherten Dokumente hinein. Ginge dabei an einem aktuellen
+     * Nimmt eine neue neueste Version eines Schemas oder ein neues Schema auf und hebt dessen gespeicherte Dokumente
+     * hinein; Configs anderer Schemas bleiben unberührt. Ginge dabei an einem aktuellen
      * Stand etwas verloren, bleibt alles, wie es war (422). Die Historie kommt mit, damit alte ETags gültig bleiben.
      * Alte Revisionen, die sich nicht umwandeln lassen, fallen heraus; If-Match darauf ergibt dann wie üblich 412.
      *
-     * @return Nummer der neuen Version
+     * @return Stand des Schemas mit der neuen Version
      */
-    public synchronized int addSchema(ObjectNode definition) {
-        WritePipeline from = pipeline();
-        Snapshot next = schemas.with(definition);
+    public synchronized Schema addSchema(ObjectNode definition) {
+        Schema next = schemas.with(definition);
+        Optional<Schema> known = schemas.find(next.id());
+        if (known.isEmpty()) {
+            schemas.save(next);
+            schemas.activate(next);
+            return next;
+        }
+        WritePipeline from = known.get().pipeline();
 
         List<Violation> problems = new ArrayList<>();
-        for (String id : store.ids()) {
+        for (String id : store.ids(next.id())) {
             List<Violation> found = new ArrayList<>();
             SchemaUpgrade.lift(from, next.pipeline(), current(id).document(), found);
             found.forEach(v -> problems.add(new Violation(id + ", " + v.path(), v.message())));
@@ -98,17 +158,17 @@ public class ConfigService {
         }
 
         schemas.save(next);
-        List<String> shortened = store.transformAll(document -> {
+        List<String> shortened = store.transformAll(next.id(), document -> {
             List<Violation> found = new ArrayList<>();
             ObjectNode lifted = SchemaUpgrade.lift(from, next.pipeline(), document, found);
             return found.isEmpty() ? Optional.of(lifted) : Optional.empty();
         });
         schemas.activate(next);
         if (!shortened.isEmpty()) {
-            log.warn("v{}: Historie gekürzt, weil alte Revisionen nicht umwandelbar sind: {}",
-                    next.registry().latestVersion(), shortened);
+            log.warn("{} v{}: Historie gekürzt, weil alte Revisionen nicht umwandelbar sind: {}",
+                    next.id(), next.registry().latestVersion(), shortened);
         }
-        return next.registry().latestVersion();
+        return next;
     }
 
     /** Liest Schemas und Store in einem zusammenpassenden Stand, ohne dass {@link #addSchema} dazwischenkommt. */
@@ -116,26 +176,22 @@ public class ConfigService {
         return read.get();
     }
 
-    private WritePipeline pipeline() {
-        return schemas.current().pipeline();
-    }
-
-    private VersionLifecycle lifecycle() {
-        return schemas.current().lifecycle();
-    }
-
-    private Result write(String id, Revision current, Revision base, JsonNode body, int k) {
+    private Result write(String id, Revision current, Revision base, JsonNode body, Context context) {
+        int k = context.version();
         JsonNode revision = base.number() == current.number() ? null : base.document();
-        WriteResult written = pipeline().write(current.document(), revision, body, k, policy);
+        WriteResult written = context.schema().pipeline().write(current.document(), revision, body, k, policy);
         if (written.noOp()) {
-            return result(id, current, k, true, written.resolvedConflicts());
+            return result(id, current, context, true, written.resolvedConflicts());
         }
         Revision saved = store.append(id, current.number(), written.document(), k);
-        return result(id, saved, k, false, written.resolvedConflicts());
+        return result(id, saved, context, false, written.resolvedConflicts());
     }
 
-    private Result result(String id, Revision revision, int k, boolean noOp, List<Conflict> resolved) {
-        return new Result(id, revision.number(), k, pipeline().view(revision.document(), k), noOp, policy, resolved);
+    private Result result(String id, Revision revision, Context context, boolean noOp, List<Conflict> resolved) {
+        Schema schema = context.schema();
+        int k = context.version();
+        return new Result(id, schema.id(), k, schema.lifecycle().policy(k), revision.number(),
+                schema.pipeline().view(revision.document(), k), noOp, policy, resolved);
     }
 
     private Revision current(String id) {

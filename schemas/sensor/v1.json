@@ -1,4 +1,5 @@
 {
+  "id": "sensor",
   "version": 1,
   "major": true,
   "fields": [

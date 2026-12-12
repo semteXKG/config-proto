@@ -34,7 +34,8 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
- * Schema-Versionen als JSON. Jede Version nennt nur, was sich gegenüber der vorigen ändert:
+ * Schema-Versionen als JSON. Jede nennt mit {@code id} ihr Schema und mit {@code version} ihre Nummer, sonst nur, was
+ * sich gegenüber der vorigen ändert:
  *
  * <ul>
  *   <li>{@code fields} mit neuem Namen: neues Feld. Ersetzt es andere ({@code replaces}), entfallen diese.</li>
@@ -56,7 +57,10 @@ public final class SchemaJson {
             .build();
 
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]*");
-    private static final Set<String> VERSION_KEYS = Set.of("version", "major", "fields", "removes", "migration");
+    /** Die ID ist zugleich Ordnername und Schlüssel unter {@code config.schemas}, daher keine Großbuchstaben. */
+    private static final Pattern SCHEMA_ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
+    private static final Set<String> VERSION_KEYS = Set.of("id", "version", "major", "fields", "removes",
+            "migration");
     private static final Set<String> NESTED_KEYS = Set.of("name", "type", "required", "default");
     private static final Set<String> FIELD_KEYS = Set.of("name", "type", "required", "default", "derived",
             "materializeDefault", "replaces", "down", "downPattern", "downRule", "creatableFromOlder",
@@ -89,6 +93,16 @@ public final class SchemaJson {
         }
     }
 
+    /** ID des Schemas, zu dem eine Definition gehört. */
+    public static String idOf(ObjectNode definition) {
+        JsonNode id = definition.get("id");
+        if (id == null || !id.isTextual() || !SCHEMA_ID.matcher(id.textValue()).matches()) {
+            throw new SchemaDefinitionException(List.of("id fehlt oder ist ungültig. Erlaubt sind Kleinbuchstaben, "
+                    + "Ziffern und Bindestriche, z.B. \"sensor\""));
+        }
+        return id.textValue();
+    }
+
     /** Versionsnummer einer Definition. */
     public static int versionOf(ObjectNode definition) {
         JsonNode version = definition.get("version");
@@ -99,7 +113,7 @@ public final class SchemaJson {
     }
 
     /**
-     * Alle Versionen mit ihren vollständigen Feldlisten, aufsteigend.
+     * Alle Versionen eines Schemas mit ihren vollständigen Feldlisten, aufsteigend.
      *
      * @throws SchemaDefinitionException mit allen Formatfehlern auf einmal
      */

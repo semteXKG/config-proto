@@ -1,4 +1,5 @@
 {
+  "id": "sensor",
   "version": 2,
   "fields": [
     { "name": "timeoutMs", "type": "int", "default": 5000 },

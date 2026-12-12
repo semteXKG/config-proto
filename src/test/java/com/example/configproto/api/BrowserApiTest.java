@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 class BrowserApiTest {
 
+    private static final String S = ConfigController.SCHEMA_HEADER;
     private static final String V = ConfigController.VERSION_HEADER;
     private static final MediaType MERGE_PATCH = MediaType.parseMediaType(ConfigController.MERGE_PATCH_JSON);
 
@@ -31,7 +32,7 @@ class BrowserApiTest {
     private MockMvc mvc;
 
     private String create(int version, String body) throws Exception {
-        String location = mvc.perform(post("/configs").header(V, version)
+        String location = mvc.perform(post("/configs").header(S, "sensor").header(V, version)
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getHeader("Location");
@@ -115,19 +116,19 @@ class BrowserApiTest {
     void describesSchemasWithTheirDeclarations() throws Exception {
         mvc.perform(get("/browser/schemas"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(3)))
-                .andExpect(jsonPath("$[0].status").value("DEPRECATED"))
-                .andExpect(jsonPath("$[1].fields[4].name").value("timeoutMs"))
-                .andExpect(jsonPath("$[1].fields[4].default").value(5000))
-                .andExpect(jsonPath("$[1].fields[4].ownMigration").value(false))
-                .andExpect(jsonPath("$[1].fields[5].type.kind").value("array"))
-                .andExpect(jsonPath("$[1].fields[5].type.element.fields[0].required").value(true))
-                .andExpect(jsonPath("$[2].fields[1].name").value("url"))
-                .andExpect(jsonPath("$[2].fields[1].down").value("LOSSY"))
-                .andExpect(jsonPath("$[2].fields[1].replaces", hasSize(2)))
-                .andExpect(jsonPath("$[2].fields[1].ownMigration").value(false))
-                .andExpect(jsonPath("$[2].fields[1].derived").value("http://{host}[:{port}]"))
-                .andExpect(jsonPath("$[2].fields[2].type.values", hasItem("PERF")))
-                .andExpect(jsonPath("$[2].fields[2].enumDownMapping.PERF").value("fast"));
+                .andExpect(jsonPath("$[1].versions", hasSize(3)))
+                .andExpect(jsonPath("$[1].versions[0].status").value("DEPRECATED"))
+                .andExpect(jsonPath("$[1].versions[1].fields[4].name").value("timeoutMs"))
+                .andExpect(jsonPath("$[1].versions[1].fields[4].default").value(5000))
+                .andExpect(jsonPath("$[1].versions[1].fields[4].ownMigration").value(false))
+                .andExpect(jsonPath("$[1].versions[1].fields[5].type.kind").value("array"))
+                .andExpect(jsonPath("$[1].versions[1].fields[5].type.element.fields[0].required").value(true))
+                .andExpect(jsonPath("$[1].versions[2].fields[1].name").value("url"))
+                .andExpect(jsonPath("$[1].versions[2].fields[1].down").value("LOSSY"))
+                .andExpect(jsonPath("$[1].versions[2].fields[1].replaces", hasSize(2)))
+                .andExpect(jsonPath("$[1].versions[2].fields[1].ownMigration").value(false))
+                .andExpect(jsonPath("$[1].versions[2].fields[1].derived").value("http://{host}[:{port}]"))
+                .andExpect(jsonPath("$[1].versions[2].fields[2].type.values", hasItem("PERF")))
+                .andExpect(jsonPath("$[1].versions[2].fields[2].enumDownMapping.PERF").value("fast"));
     }
 }

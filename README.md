@@ -16,20 +16,47 @@ Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wra
 |---|---|
 | `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `FieldDeclaration`, `DeclaredMigration` (leitet Migrationen ab), `Template` (Vorlagen), `Migration` (eigener Code), `MigrationSteps` (Block `migration`), `SchemaUpgrade`, `EnumMapping`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
 | `schema/` | JSON-Format der Schemas (`SchemaJson`) und der Ordner dazu (`SchemaDirectory`), ohne Spring |
-| [`schemas/`](schemas) (Projektordner) | die Schemas, mit denen die App startet: v1–v3 aus SPEC.md. Die Tests nutzen eine eigene Kopie in `src/test/resources/schemas` |
+| [`schemas/`](schemas) (Projektordner) | die Schemas, mit denen die App startet, ein Unterordner je Schema: `sensor` mit v1–v3 aus SPEC.md. Die Tests nutzen eigene Dateien in `src/test/resources/schemas` |
 | `store/` | In-Memory-Store mit begrenzter Revisionshistorie (ETag = Revisionsnummer) |
 | `api/` | Controller, `ConfigService`, `SchemaCatalog` (gültige Schemas), Fehler-Mapping, `config.*`-Properties, `BrowserController` |
 | `resources/static/` | Datenbrowser (HTML, CSS, JavaScript ohne Build-Schritt) |
+
+## Mehrere Schemas
+
+Jedes Schema hat eine **ID**, die es eindeutig bezeichnet, und seine eigene Versionsreihe. `sensor` v2 und `gateway` v2
+haben nichts miteinander zu tun. Erlaubt sind Kleinbuchstaben, Ziffern und Bindestriche (höchstens 64 Zeichen).
+
+Jede Config gehört zu genau einem Schema. Es wird beim Anlegen mit dem Header `Config-Schema` genannt und ändert sich
+danach nicht mehr:
+
+```
+curl -X POST http://localhost:8080/configs -H "Config-Schema: sensor" -H "Config-Schema-Version: 3" \
+     -H "Content-Type: application/json" -d '{"name": "Halle 3"}'
+```
+
+| Header | `POST /configs` | `GET`, `PUT`, `PATCH /configs/{id}` |
+|---|---|---|
+| `Config-Schema` | nötig; fehlt er oder ist die ID unbekannt → 400 | darf fehlen; nennt er ein anderes Schema als das der Config → 400 |
+| `Config-Schema-Version` | fehlt er, gilt die neueste Version des Schemas | ebenso |
+
+Jede Antwort auf `/configs` nennt beide Header.
+
+| Aufruf | Ergebnis |
+|---|---|
+| `GET /schemas` | alle Schemas mit ihren Versionen und deren Status |
+| `GET /schemas/{id}` | dasselbe für ein Schema |
+| `GET /schemas/{id}/versions/{version}` | Definition einer Version, wie sie in der Datei steht |
+| `POST /schemas` | neues Schema (unbekannte `id`, `version` 1) oder nächste Version eines vorhandenen |
 
 ## Datenbrowser
 
 Läuft mit der App unter <http://localhost:8080/> und aktualisiert sich selbst:
 
-- **Schemas:** alle Versionen nebeneinander, jede Zeile zeigt ein Feld über die Versionen hinweg
+- **Schemas:** je Schema alle Versionen nebeneinander, jede Zeile zeigt ein Feld über die Versionen hinweg
   (`host` + `port` → `url`) mit Typ, Default, Mapping und Art der Migration.
 - **Configs:** Verlauf mit den Änderungen jeder Revision und der Version, über die geschrieben wurde. Darunter der
   Stand, wie ihn jede Version sieht, mit Markierung für Defaults und unvollständig sichtbare Werte.
-- **Neue Schema-Version:** legt eine Version über `POST /schemas` an.
+- **Neues Schema / Neue Version anlegen:** beides geht über `POST /schemas`.
 - **Ändern / Neue Config:** schreibt über die normale API als Client einer beliebigen Version, auch mit If-Match auf
   eine alte Revision. Konflikte (409) und Ablehnungen (422) werden im Klartext angezeigt.
 
@@ -73,14 +100,17 @@ Fehlt `labels` ganz, bleibt die Liste unverändert.
 8. **Migrationen werden aus den Deklarationen abgeleitet** (siehe nächster Abschnitt). Lässt ein
    Schritt ein Feld zurück, das die Zielversion nicht kennt, bricht er mit einem Fehler ab.
 9. **Schemas als JSON statt Java.** SPEC.md nennt Schema-Dateien „nicht im Prototyp“; inzwischen kommen sie aus
-   Dateien und über `POST /schemas`. Die Beispiel-Schemas dort sind unverändert die aus SPEC.md.
+   Dateien und über `POST /schemas`. Die Beispiel-Schemas dort sind inhaltlich unverändert die aus SPEC.md.
+10. **Mehrere Schemas.** SPEC.md kennt nur eines. Deshalb braucht `POST /configs` zusätzlich `Config-Schema`, und
+    `GET /schemas` liefert eine Liste von Schemas statt einer Liste von Versionen.
 
 ## Schema ändern
 
-Jede Version ist eine Datei `schemas/v<N>.json` (Ordner einstellbar über `config.schema-dir`). Sie nennt **nur, was sich
-gegenüber der vorigen Version ändert**; alles andere bleibt. Eine neue Version kommt auf zwei Wegen dazu:
+Jede Version ist eine Datei `schemas/<id>/v<N>.json` (Ordner einstellbar über `config.schema-dir`). Sie nennt **nur, was
+sich gegenüber der vorigen Version ändert**; alles andere bleibt. Eine neue Version kommt auf zwei Wegen dazu, ein neues
+Schema genauso, nur mit neuer `id` und `version` 1:
 
-- **Datei** `v4.json` in den Ordner legen und die App neu starten. Ungültige Schemas verhindern den Start.
+- **Datei** `sensor/v4.json` in den Ordner legen und die App neu starten. Ungültige Schemas verhindern den Start.
 - **`POST /schemas`** mit demselben JSON, gilt sofort ohne Neustart:
 
 ```
@@ -89,6 +119,7 @@ curl -X POST http://localhost:8080/schemas -H "Content-Type: application/json" -
 
 ```json
 {
+  "id": "sensor",
   "version": 4,
   "fields": [
     { "name": "region", "type": "string", "default": "eu" },
@@ -98,9 +129,10 @@ curl -X POST http://localhost:8080/schemas -H "Content-Type: application/json" -
 ```
 
 Das ergänzt `region` und erweitert das vorhandene Enum `profile`. Bei einem vorhandenen Feld bleiben nicht genannte
-Eigenschaften erhalten, `null` entfernt eine. Die Definitionen liefert `GET /schemas/{version}`.
+Eigenschaften erhalten, `null` entfernt eine. Die Definitionen liefert
+`GET /schemas/{id}/versions/{version}`.
 
-**Version:** `version`, `fields`, `removes` (Namen ersatzlos entfallender Felder, nur mit `major`), `migration` (siehe
+**Version:** `id` (Schema, zu dem sie gehört), `version`, `fields`, `removes` (Namen ersatzlos entfallender Felder, nur mit `major`), `migration` (siehe
 unten), `major` (Standard: `false`). Unbekannte Eigenschaften sind Fehler, damit Tippfehler auffallen.
 
 **Feld:**
@@ -113,7 +145,7 @@ unten), `major` (Standard: `false`). Unbekannte Eigenschaften sind Fehler, damit
 | `derived` | Vorlage aus Feldern der vorigen Version, wenn nichts gesetzt ist: `"http://{host}[:{port}]"`. `[…]` entfällt, wenn darin ein Wert fehlt, `\\` hebt Sonderzeichen auf |
 | `replaces` | Felder der vorigen Version, an deren Stelle dieses tritt |
 | `down` | was ältere Versionen sehen: `drop` nichts (Standard), `map` den Wert im ersetzten Feld, `lossy` dasselbe mit Verlust (nur mit `major`) |
-| `downPattern` | Gegenstück zu `derived`: regulärer Ausdruck für den ganzen Wert mit einer benannten Gruppe je ersetztem Feld, siehe `url` in [v3.json](schemas/v3.json) |
+| `downPattern` | Gegenstück zu `derived`: regulärer Ausdruck für den ganzen Wert mit einer benannten Gruppe je ersetztem Feld, siehe `url` in [v3.json](schemas/sensor/v3.json) |
 | `downRule` | Erklärung für Menschen, erscheint im Datenbrowser |
 | `enumDownMapping` | neuer Enum-Wert → Wert, den ältere Versionen sehen |
 | `enumUpMapping` | alter → neuer Enum-Wert, nur nötig, wo `enumDownMapping` nicht eindeutig umkehrbar ist |
@@ -125,6 +157,7 @@ immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down
 
 ```json
 {
+  "id": "sensor",
   "version": 4,
   "major": true,
   "fields": [
@@ -168,6 +201,7 @@ Für Bedingungen, Rechnungen über mehrere Felder und Änderungen in Objekten un
 
 ```json
 {
+  "id": "sensor",
   "version": 4,
   "major": true,
   "fields": [
@@ -207,16 +241,16 @@ Für Bedingungen, Rechnungen über mehrere Felder und Änderungen in Objekten un
 
 ### Regeln für neue Versionen
 
-**Was beim Hochladen passiert.** Gespeichert wird immer in der neuesten Version, also werden alle Configs samt Historie
-sofort angehoben. Revisionsnummern und ETags bleiben gültig. Nur alte Revisionen, die sich nicht verlustfrei umwandeln
+**Was beim Hochladen passiert.** Gespeichert wird immer in der neuesten Version, also werden alle Configs dieses Schemas
+samt Historie sofort angehoben. Revisionsnummern und ETags bleiben gültig. Nur alte Revisionen, die sich nicht verlustfrei umwandeln
 lassen, fallen samt ihren Vorgängern aus der Historie (Warnung im Log, If-Match darauf ergibt 412). Clients ohne `Config-Schema-Version` bekommen ab dann die neue
 Version. Danach liegt die Definition als Datei im Schema-Ordner.
 
 | Antwort | Grund |
 |---|---|
-| 201 | übernommen, `Location: /schemas/4` |
+| 201 | übernommen, `Location: /schemas/sensor/versions/4` |
 | 409 | Version gibt es schon; veröffentlichte Versionen sind unveränderlich |
-| 422 | Definition ungültig (`errors`), oder gespeicherte Werte gingen verloren bzw. wären ungültig (`violations`, mit Config). Es ändert sich nichts |
+| 422 | Definition ungültig (`errors`), unbekannte `id` mit einer anderen `version` als 1, oder gespeicherte Werte gingen verloren bzw. wären ungültig (`violations`, mit Config). Es ändert sich nichts |
 
 Der Endpunkt hat wie der ganze Prototyp keinen Zugriffsschutz. Wer ihn erreicht, kann das Schema für alle ändern und
 mit einem ungünstigen `pattern` oder `expr` die App ausbremsen. Er ist nur für vertrauenswürdige Absender gedacht.
@@ -224,8 +258,8 @@ mit einem ungünstigen `pattern` oder `expr` die App ausbremsen. Er ist nur für
 **Alte Dateien nicht löschen:** Jede Version baut auf der vorigen auf. Abgeschaltet wird eine Version über ihren Status
 (`GONE`).
 
-**Java statt JSON.** Nötig ist das kaum noch, geht aber weiterhin über die Schnittstelle `Migration`: als Spring-Bean für
-den betroffenen Schritt registrieren und die Version als Datei zusammen damit ausliefern. Fehlt eines von beiden, startet
+**Java statt JSON.** Nötig ist das kaum noch, geht aber weiterhin über die Schnittstelle `Migration`: als Spring-Bean
+`new SchemaMigration("sensor", Migration.of(…))` für den betroffenen Schritt registrieren und die Version als Datei zusammen damit ausliefern. Fehlt eines von beiden, startet
 die App nicht.
 
 **Abgeleitete Felder und alte Clients.** Bleiben die Quellfelder bestehen (`title` aus `name`), zieht der abgeleitete Wert
@@ -247,6 +281,8 @@ config:
   conflict-policy: REJECT          # REJECT | STORED_WINS | CLIENT_WINS
   history-limit: 50
   schema-dir: schemas              # relativ zum Arbeitsverzeichnis
-  versions:
-    1: { status: DEPRECATED, deprecation: "2026-06-01T00:00:00Z", sunset: "2027-06-30T00:00:00Z" }
+  schemas:
+    sensor:                        # ID; gibt es das Schema nicht, startet die App nicht
+      versions:
+        1: { status: DEPRECATED, deprecation: "2026-06-01T00:00:00Z", sunset: "2027-06-30T00:00:00Z" }
 ```

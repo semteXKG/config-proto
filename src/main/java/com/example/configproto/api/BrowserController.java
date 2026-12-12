@@ -1,6 +1,6 @@
 package com.example.configproto.api;
 
-import com.example.configproto.api.SchemaCatalog.Snapshot;
+import com.example.configproto.api.SchemaCatalog.Schema;
 import com.example.configproto.engine.DefaultSpec;
 import com.example.configproto.engine.DocPath;
 import com.example.configproto.engine.FieldDeclaration;
@@ -47,15 +47,21 @@ public class BrowserController {
 
     @GetMapping("/schemas")
     ArrayNode schemas() {
-        Snapshot current = schemas.current();
-        SchemaRegistry registry = current.registry();
         ArrayNode out = Json.array();
+        schemas.all().forEach(schema -> out.add(describe(schema)));
+        return out;
+    }
+
+    private static ObjectNode describe(Schema schema) {
+        SchemaRegistry registry = schema.registry();
+        ObjectNode out = Json.object().put("id", schema.id());
+        ArrayNode versions = out.putArray("versions");
         for (SchemaVersion v : registry.versions()) {
-            ObjectNode entry = out.addObject()
+            ObjectNode entry = versions.addObject()
                     .put("version", v.number())
                     .put("major", v.major())
                     .put("latest", v.number() == registry.latestVersion())
-                    .put("status", current.lifecycle().policy(v.number()).status().name());
+                    .put("status", schema.lifecycle().policy(v.number()).status().name());
             ArrayNode fields = entry.putArray("fields");
             v.fields().forEach(f -> fields.add(describe(f, v.number(), registry)));
         }
@@ -68,6 +74,7 @@ public class BrowserController {
         for (String id : store.ids()) {
             store.current(id).ifPresent(r -> out.addObject()
                     .put("id", id)
+                    .put("schema", store.schemaOf(id).orElseThrow())
                     .put("revision", r.number())
                     .set("name", r.document().path("name")));
         }
@@ -84,16 +91,17 @@ public class BrowserController {
         if (history.isEmpty()) {
             throw new ConfigNotFoundException(id);
         }
-        ObjectNode out = Json.object().put("id", id);
+        Schema schema = service.schemaOf(id);
+        ObjectNode out = Json.object().put("id", id).put("schema", schema.id());
         ArrayNode revisions = out.putArray("revisions");
         for (int i = history.size() - 1; i >= 0; i--) {
-            revisions.add(describe(history.get(i), i > 0 ? history.get(i - 1) : null));
+            revisions.add(describe(history.get(i), i > 0 ? history.get(i - 1) : null, schema.pipeline()));
         }
         return out;
     }
 
     /** @param previous Vorgänger, {@code null} bei der ersten oder ältesten noch vorgehaltenen Revision */
-    private ObjectNode describe(Revision revision, Revision previous) {
+    private static ObjectNode describe(Revision revision, Revision previous, WritePipeline pipeline) {
         JsonNode stored = revision.document();
         ObjectNode out = Json.object()
                 .put("number", revision.number())
@@ -109,14 +117,14 @@ public class BrowserController {
             }
         }
         ArrayNode views = out.putArray("views");
-        schemas.current().registry().versions().forEach(v -> views.add(view(stored, v)));
+        pipeline.registry().versions().forEach(v -> views.add(view(stored, v, pipeline)));
         return out;
     }
 
     /** Scheitert eine Umrechnung, betrifft das nur diese Version; die anderen bleiben sichtbar. */
-    private ObjectNode view(JsonNode stored, SchemaVersion version) {
+    private static ObjectNode view(JsonNode stored, SchemaVersion version, WritePipeline pipeline) {
         try {
-            return convertedView(stored, version);
+            return convertedView(stored, version, pipeline);
         } catch (MigrationException e) {
             ObjectNode out = Json.object().put("version", version.number()).put("error", e.getMessage());
             out.putObject("document");
@@ -126,8 +134,7 @@ public class BrowserController {
         }
     }
 
-    private ObjectNode convertedView(JsonNode stored, SchemaVersion version) {
-        WritePipeline pipeline = schemas.current().pipeline();
+    private static ObjectNode convertedView(JsonNode stored, SchemaVersion version, WritePipeline pipeline) {
         SchemaRegistry registry = pipeline.registry();
         int k = version.number();
         ObjectNode raw = registry.toVersion(stored, k);
@@ -155,7 +162,7 @@ public class BrowserController {
         return out;
     }
 
-    private ObjectNode describe(FieldDeclaration f, int version, SchemaRegistry registry) {
+    private static ObjectNode describe(FieldDeclaration f, int version, SchemaRegistry registry) {
         ObjectNode out = describeNested(f)
                 .put("since", f.since())
                 .put("down", f.down().kind().name())

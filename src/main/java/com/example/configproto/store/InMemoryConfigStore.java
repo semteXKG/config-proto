@@ -13,7 +13,7 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * In-Memory-Store mit begrenzter Revisionshistorie pro Config. Revisionen werden ab 1 gezählt und dienen als
+ * In-Memory-Store mit begrenzter Revisionshistorie pro Config. Jede Config gehört dauerhaft zu einem Schema. Revisionen werden ab 1 gezählt und dienen als
  * ETag. Dokumente werden beim Speichern und Herausgeben kopiert.
  */
 public final class InMemoryConfigStore {
@@ -33,8 +33,11 @@ public final class InMemoryConfigStore {
     public record Created(String id, Revision revision) {
     }
 
+    private record Config(String schema, Deque<Revision> history) {
+    }
+
     private final int historyLimit;
-    private final Map<String, Deque<Revision>> configs = new LinkedHashMap<>();
+    private final Map<String, Config> configs = new LinkedHashMap<>();
     private long nextId = 1;
 
     public InMemoryConfigStore(int historyLimit) {
@@ -44,18 +47,23 @@ public final class InMemoryConfigStore {
         this.historyLimit = historyLimit;
     }
 
-    public synchronized Created create(JsonNode document, int writtenBy) {
+    /** @param schema ID des Schemas, dem die Config folgt */
+    public synchronized Created create(String schema, JsonNode document, int writtenBy) {
         String id = "cfg-" + nextId++;
         Revision first = new Revision(1, document, writtenBy, Instant.now());
         Deque<Revision> history = new ArrayDeque<>();
         history.addLast(first);
-        configs.put(id, history);
+        configs.put(id, new Config(schema, history));
         return new Created(id, first);
     }
 
     public synchronized Optional<Revision> current(String id) {
-        Deque<Revision> history = configs.get(id);
-        return history == null ? Optional.empty() : Optional.of(history.peekLast());
+        return Optional.ofNullable(configs.get(id)).map(c -> c.history().peekLast());
+    }
+
+    /** ID des Schemas, zu dem die Config gehört; leer, wenn es sie nicht gibt. */
+    public synchronized Optional<String> schemaOf(String id) {
+        return Optional.ofNullable(configs.get(id)).map(Config::schema);
     }
 
     /** Alle Config-IDs in der Reihenfolge, in der sie angelegt wurden. */
@@ -63,32 +71,36 @@ public final class InMemoryConfigStore {
         return List.copyOf(configs.keySet());
     }
 
+    /** Wie {@link #ids()}, nur für Configs dieses Schemas. */
+    public synchronized List<String> ids(String schema) {
+        return configs.entrySet().stream().filter(e -> e.getValue().schema().equals(schema))
+                .map(Map.Entry::getKey).toList();
+    }
+
     /** Alle noch vorgehaltenen Revisionen, älteste zuerst; leer, wenn die Config nicht existiert. */
     public synchronized List<Revision> history(String id) {
-        Deque<Revision> history = configs.get(id);
-        return history == null ? List.of() : List.copyOf(history);
+        Config config = configs.get(id);
+        return config == null ? List.of() : List.copyOf(config.history());
     }
 
     /** Revision aus der Historie; leer, wenn unbekannt oder bereits aus der Historie gefallen. */
     public synchronized Optional<Revision> revision(String id, long number) {
-        Deque<Revision> history = configs.get(id);
-        if (history == null) {
-            return Optional.empty();
-        }
-        return history.stream().filter(r -> r.number() == number).findFirst();
+        return history(id).stream().filter(r -> r.number() == number).findFirst();
     }
 
     /**
-     * Ersetzt den Inhalt aller Revisionen; Nummern, Autor und Zeit bleiben. Liefert {@code f} für eine alte Revision
-     * nichts, fällt sie samt allen noch älteren aus der Historie, als wäre das Limit erreicht. Für eine aktuelle
-     * Revision ist das ein Fehler. Wirft {@code f}, ändert sich nichts.
+     * Ersetzt den Inhalt aller Revisionen eines Schemas; Nummern, Autor und Zeit bleiben. Liefert {@code f} für eine
+     * alte Revision nichts, fällt sie samt allen noch älteren aus der Historie, als wäre das Limit erreicht. Für eine
+     * aktuelle Revision ist das ein Fehler. Wirft {@code f}, ändert sich nichts.
      *
      * @return Configs mit gekürzter Historie
      */
-    public synchronized List<String> transformAll(Function<JsonNode, Optional<? extends JsonNode>> f) {
-        Map<String, Deque<Revision>> next = new LinkedHashMap<>();
+    public synchronized List<String> transformAll(String schema,
+                                                  Function<JsonNode, Optional<? extends JsonNode>> f) {
+        Map<String, Config> next = new LinkedHashMap<>();
         List<String> shortened = new ArrayList<>();
-        configs.forEach((id, history) -> {
+        for (String id : ids(schema)) {
+            Deque<Revision> history = configs.get(id).history();
             Deque<Revision> kept = new ArrayDeque<>();
             for (Iterator<Revision> newestFirst = history.descendingIterator(); newestFirst.hasNext(); ) {
                 Revision r = newestFirst.next();
@@ -104,18 +116,19 @@ public final class InMemoryConfigStore {
             if (kept.size() < history.size()) {
                 shortened.add(id);
             }
-            next.put(id, kept);
-        });
+            next.put(id, new Config(schema, kept));
+        }
         configs.putAll(next);
         return shortened;
     }
 
     /** Hängt eine neue Revision an; {@code expectedCurrent} sichert gegen verlorene Updates ab. */
     public synchronized Revision append(String id, long expectedCurrent, JsonNode document, int writtenBy) {
-        Deque<Revision> history = configs.get(id);
-        if (history == null) {
+        Config config = configs.get(id);
+        if (config == null) {
             throw new ConfigNotFoundException(id);
         }
+        Deque<Revision> history = config.history();
         long current = history.peekLast().number();
         if (current != expectedCurrent) {
             throw new IllegalStateException("Revision von " + id + " ist " + current + ", erwartet " + expectedCurrent);

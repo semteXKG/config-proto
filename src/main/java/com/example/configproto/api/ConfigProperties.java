@@ -13,9 +13,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * config.conflict-policy=REJECT
  * config.history-limit=50
  * config.schema-dir=schemas
- * config.versions.1.status=DEPRECATED
- * config.versions.1.deprecation=2026-06-01T00:00:00Z
- * config.versions.1.sunset=2027-06-30T00:00:00Z
+ * config.schemas.sensor.versions.1.status=DEPRECATED
+ * config.schemas.sensor.versions.1.deprecation=2026-06-01T00:00:00Z
+ * config.schemas.sensor.versions.1.sunset=2027-06-30T00:00:00Z
  * </pre>
  */
 @ConfigurationProperties("config")
@@ -23,10 +23,18 @@ public record ConfigProperties(
         @DefaultValue("REJECT") ConflictPolicy conflictPolicy,
         @DefaultValue("50") int historyLimit,
         @DefaultValue("schemas") String schemaDir,
-        Map<Integer, VersionSettings> versions) {
+        Map<String, SchemaSettings> schemas) {
 
     public ConfigProperties {
-        versions = versions == null ? Map.of() : Map.copyOf(versions);
+        schemas = schemas == null ? Map.of() : Map.copyOf(schemas);
+    }
+
+    /** Einstellungen zu einem Schema, abgelegt unter dessen ID. */
+    public record SchemaSettings(Map<Integer, VersionSettings> versions) {
+
+        public SchemaSettings {
+            versions = versions == null ? Map.of() : Map.copyOf(versions);
+        }
     }
 
     /** Zeitpunkte als ISO-8601-Instant, z.B. {@code 2027-06-30T00:00:00Z}. */

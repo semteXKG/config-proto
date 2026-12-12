@@ -62,7 +62,6 @@ nav a {
     color: inherit;
     text-decoration: none;
 }
-nav strong + a { margin-top: 0.75rem; }
 nav a:hover { background: var(--bg); }
 nav a[aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 nav a span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -23,6 +23,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @AutoConfigureMockMvc
 class ConfigApiTest {
 
+    private static final String S = ConfigController.SCHEMA_HEADER;
     private static final String V = ConfigController.VERSION_HEADER;
     private static final MediaType MERGE_PATCH = MediaType.parseMediaType("application/merge-patch+json");
 
@@ -30,7 +31,7 @@ class ConfigApiTest {
     private MockMvc mvc;
 
     private String createInitial() throws Exception {
-        MvcResult r = mvc.perform(post("/configs").header(V, "3")
+        MvcResult r = mvc.perform(post("/configs").header(S, "sensor").header(V, "3")
                         .contentType(MediaType.APPLICATION_JSON).content(Fixtures.STORED))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("ETag", "\"1\""))
@@ -145,7 +146,7 @@ class ConfigApiTest {
 
     @Test
     void scenario09_createViaV1StoresValidV3Object() throws Exception {
-        MvcResult r = mvc.perform(post("/configs").header(V, "1").contentType(MediaType.APPLICATION_JSON)
+        MvcResult r = mvc.perform(post("/configs").header(S, "sensor").header(V, "1").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Neu\",\"host\":\"10.0.0.1\",\"port\":80,\"mode\":\"safe\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("ETag", "\"1\""))
@@ -209,12 +210,12 @@ class ConfigApiTest {
 
     @Test
     void schemasListsVersionsWithStatus() throws Exception {
-        mvc.perform(get("/schemas"))
+        mvc.perform(get("/schemas/sensor"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(3)))
-                .andExpect(jsonPath("$[0].version").value(1))
-                .andExpect(jsonPath("$[0].status").value("DEPRECATED"))
-                .andExpect(jsonPath("$[2].status").value("SUPPORTED"))
-                .andExpect(jsonPath("$[2].latest").value(true));
+                .andExpect(jsonPath("$.versions", hasSize(3)))
+                .andExpect(jsonPath("$.versions[0].version").value(1))
+                .andExpect(jsonPath("$.versions[0].status").value("DEPRECATED"))
+                .andExpect(jsonPath("$.versions[2].status").value("SUPPORTED"))
+                .andExpect(jsonPath("$.versions[2].latest").value(true));
     }
 }

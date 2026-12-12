@@ -17,10 +17,11 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** Szenario 10: Writes in einer READ_ONLY-Version werden mit 410 abgelehnt, Lesen geht weiter. */
-@SpringBootTest(properties = {"config.versions.2.status=READ_ONLY", "config.versions.1.status=GONE"})
+@SpringBootTest(properties = {"config.schemas.sensor.versions.2.status=READ_ONLY", "config.schemas.sensor.versions.1.status=GONE"})
 @AutoConfigureMockMvc
 class ReadOnlyVersionApiTest {
 
+    private static final String S = ConfigController.SCHEMA_HEADER;
     private static final String V = ConfigController.VERSION_HEADER;
 
     @Autowired
@@ -29,7 +30,7 @@ class ReadOnlyVersionApiTest {
     @Test
     @DisplayName("10: Write in READ_ONLY-Version → 410, Lesen bleibt erlaubt")
     void scenario10_writesInReadOnlyVersionAreGone() throws Exception {
-        String location = mvc.perform(post("/configs").header(V, "3")
+        String location = mvc.perform(post("/configs").header(S, "sensor").header(V, "3")
                         .contentType(MediaType.APPLICATION_JSON).content(Fixtures.STORED))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getHeader("Location");
@@ -45,13 +46,13 @@ class ReadOnlyVersionApiTest {
                         .contentType(MediaType.parseMediaType("application/merge-patch+json"))
                         .content("{\"timeoutMs\":1}"))
                 .andExpect(status().isGone());
-        mvc.perform(post("/configs").header(V, "2").contentType(MediaType.APPLICATION_JSON).content(v2))
+        mvc.perform(post("/configs").header(S, "sensor").header(V, "2").contentType(MediaType.APPLICATION_JSON).content(v2))
                 .andExpect(status().isGone());
     }
 
     @Test
     void goneVersionCannotEvenBeRead() throws Exception {
-        String location = mvc.perform(post("/configs").header(V, "3")
+        String location = mvc.perform(post("/configs").header(S, "sensor").header(V, "3")
                         .contentType(MediaType.APPLICATION_JSON).content(Fixtures.STORED))
                 .andReturn().getResponse().getHeader("Location");
 

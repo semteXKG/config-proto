@@ -36,44 +36,35 @@ import org.springframework.test.web.servlet.ResultActions;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class SchemaUploadApiTest {
 
+    private static final String S = ConfigController.SCHEMA_HEADER;
     private static final String V = ConfigController.VERSION_HEADER;
     private static final String V4 = """
-            {"version":4,"fields":[
+            {"id":"sensor","version":4,"fields":[
               {"name":"region","type":"string","default":"eu"},
               {"name":"profile","type":{"enum":["PERF","SAFE","ECO"]},"enumDownMapping":{"ECO":"SAFE"}}]}""";
 
     @TempDir
     static Path root;
 
-    private static Path dir;
-
     @Autowired
     private MockMvc mvc;
+
+    @Autowired
+    private ConfigProperties properties;
 
     @DynamicPropertySource
     static void schemaDir(DynamicPropertyRegistry registry) {
         registry.add("config.schema-dir", () -> {
-            if (dir == null || Files.exists(dir.resolve("v4.json"))) {
-                dir = freshCopy();
+            try {
+                return Fixtures.copySchemas(Files.createTempDirectory(root, "schemas")).toString();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
-            return dir.toString();
         });
     }
 
-    private static Path freshCopy() {
-        try {
-            Path copy = Files.createTempDirectory(root, "schemas");
-            for (int v = 1; v <= 3; v++) {
-                Files.copy(Path.of("src/test/resources/schemas/v" + v + ".json"), copy.resolve("v" + v + ".json"));
-            }
-            return copy;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path file(int version) {
-        return dir.resolve("v" + version + ".json");
+    private Path file(int version) {
+        return Path.of(properties.schemaDir(), "sensor", "v" + version + ".json");
     }
 
     private ResultActions upload(String json) throws Exception {
@@ -86,7 +77,7 @@ class SchemaUploadApiTest {
     }
 
     private String create(int version, String body) throws Exception {
-        return mvc.perform(post("/configs").header(V, version).contentType(MediaType.APPLICATION_JSON).content(body))
+        return mvc.perform(post("/configs").header(S, "sensor").header(V, version).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated()).andReturn().getResponse().getHeader("Location");
     }
 
@@ -97,12 +88,12 @@ class SchemaUploadApiTest {
 
     @Test
     void newVersionIsActiveImmediatelyAndStoredAsFile() throws Exception {
-        upload(V4).andExpect(status().isCreated()).andExpect(header().string("Location", "/schemas/4"));
+        upload(V4).andExpect(status().isCreated()).andExpect(header().string("Location", "/schemas/sensor/versions/4"));
 
-        mvc.perform(get("/schemas")).andExpect(jsonPath("$", hasSize(4)))
-                .andExpect(jsonPath("$[3].latest").value(true))
-                .andExpect(jsonPath("$[3].fields", hasItem("region")));
-        mvc.perform(get("/schemas/4")).andExpect(status().isOk())
+        mvc.perform(get("/schemas/sensor")).andExpect(jsonPath("$.versions", hasSize(4)))
+                .andExpect(jsonPath("$.versions[3].latest").value(true))
+                .andExpect(jsonPath("$.versions[3].fields", hasItem("region")));
+        mvc.perform(get("/schemas/sensor/versions/4")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.fields[0].default").value("eu"));
         assertThat(file(4)).content().contains("\"region\"");
     }
@@ -139,14 +130,14 @@ class SchemaUploadApiTest {
 
     @Test
     void invalidDefinitionsChangeNothing() throws Exception {
-        upload("{\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true}]}")
+        upload("{\"id\":\"sensor\",\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true}]}")
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.error").value("schema-definition"))
                 .andExpect(jsonPath("$.errors", hasItem(containsString("creatableFromOlder"))));
         upload("{kaputt").andExpect(status().isUnprocessableEntity());
 
-        mvc.perform(get("/schemas")).andExpect(jsonPath("$", hasSize(3)));
-        mvc.perform(get("/schemas/4")).andExpect(status().isNotFound());
+        mvc.perform(get("/schemas/sensor")).andExpect(jsonPath("$.versions", hasSize(3)));
+        mvc.perform(get("/schemas/sensor/versions/4")).andExpect(status().isNotFound());
         assertThat(file(4)).doesNotExist();
     }
 
@@ -156,7 +147,7 @@ class SchemaUploadApiTest {
 
         // timeoutMs ginge verloren, weil die Vorlage ohne profile keinen Wert ergibt
         upload("""
-                {"version":4,"major":true,"fields":[{"name":"tuning","type":"string",
+                {"id":"sensor","version":4,"major":true,"fields":[{"name":"tuning","type":"string",
                   "replaces":["profile","timeoutMs"],"derived":"{profile}/{timeoutMs}","down":"lossy",
                   "downPattern":"(?<profile>[^/]*)/(?<timeoutMs>.*)"}]}""")
                 .andExpect(status().isUnprocessableEntity())
@@ -168,7 +159,7 @@ class SchemaUploadApiTest {
     }
 
     private static final String SECONDS = """
-            {"version":4,"major":true,
+            {"id":"sensor","version":4,"major":true,
              "fields":[{"name":"timeoutS","type":"int","default":5,"replaces":["timeoutMs"],"down":"lossy"}],
              "migration":{"up":[{"scale":"timeoutMs","to":"timeoutS","divisor":1000}],
                           "down":[{"scale":"timeoutS","to":"timeoutMs","factor":1000}]}}""";
@@ -186,9 +177,9 @@ class SchemaUploadApiTest {
                 .andExpect(jsonPath("$.violations[0].path").value("timeoutMs"));
 
         mvc.perform(get("/browser/schemas"))
-                .andExpect(jsonPath("$[3].fields[3].migrationUp[0]").value("timeoutS = timeoutMs ÷ 1000"))
-                .andExpect(jsonPath("$[3].fields[3].migrationDown[0]").value("timeoutMs = timeoutS × 1000"))
-                .andExpect(jsonPath("$[3].fields[3].ownMigration").value(false));
+                .andExpect(jsonPath("$[1].versions[3].fields[3].migrationUp[0]").value("timeoutS = timeoutMs ÷ 1000"))
+                .andExpect(jsonPath("$[1].versions[3].fields[3].migrationDown[0]").value("timeoutMs = timeoutS × 1000"))
+                .andExpect(jsonPath("$[1].versions[3].fields[3].ownMigration").value(false));
     }
 
     @Test
@@ -220,7 +211,7 @@ class SchemaUploadApiTest {
 
     /** Beispiel aus dem README. */
     private static final String COMPUTED = """
-            {"version":4,"major":true,
+            {"id":"sensor","version":4,"major":true,
              "fields":[
                {"name":"speed","type":{"enum":["fast","normal","slow"]},"default":"normal",
                 "replaces":["timeoutMs"],"down":"lossy"},
@@ -260,7 +251,7 @@ class SchemaUploadApiTest {
     @Test
     void failingExpressionsAreReportedWithoutBlockingOtherVersions() throws Exception {
         String portAsText = """
-                {"version":4,"fields":[{"name":"timeoutMs","type":"string","default":"5000","down":"map"}],
+                {"id":"sensor","version":4,"fields":[{"name":"timeoutMs","type":"string","default":"5000","down":"map"}],
                  "migration":{"up":[{"set":"timeoutMs","expr":"timeoutMs < 10 ? $error('zu klein') : $string(timeoutMs)"}],
                               "down":[{"set":"timeoutMs","expr":"$number(timeoutMs)"}]}}""";
         String location = create(3, "{\"name\":\"x\",\"timeoutMs\":7}");
@@ -286,7 +277,7 @@ class SchemaUploadApiTest {
     @Test
     void newRequiredFieldWithDefaultDoesNotBlockOldClients() throws Exception {
         String location = create(1, "{\"name\":\"x\",\"host\":\"h\"}");
-        upload("{\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true,\"default\":\"eu\"}]}")
+        upload("{\"id\":\"sensor\",\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true,\"default\":\"eu\"}]}")
                 .andExpect(status().isCreated());
 
         mvc.perform(put(location).header(V, 1).contentType(MediaType.APPLICATION_JSON)

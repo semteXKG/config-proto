@@ -1,5 +1,6 @@
 package com.example.configproto.api;
 
+import com.example.configproto.api.SchemaCatalog.Schema;
 import com.example.configproto.engine.Json;
 import com.example.configproto.engine.SchemaVersion;
 import com.example.configproto.engine.VersionPolicy;
@@ -31,15 +32,27 @@ public class SchemaController {
 
     @GetMapping
     public ArrayNode list() {
-        SchemaCatalog.Snapshot schemas = catalog.current();
         ArrayNode out = Json.array();
-        for (SchemaVersion v : schemas.registry().versions()) {
-            VersionPolicy policy = schemas.lifecycle().policy(v.number());
-            ObjectNode entry = out.addObject()
+        catalog.all().forEach(schema -> out.add(describe(schema)));
+        return out;
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<JsonNode> get(@PathVariable String id) {
+        return catalog.find(id).map(schema -> ResponseEntity.ok().body((JsonNode) describe(schema)))
+                .orElseGet(() -> notFound("Schema '" + id + "' gibt es nicht"));
+    }
+
+    private static ObjectNode describe(Schema schema) {
+        ObjectNode out = Json.object().put("id", schema.id());
+        ArrayNode versions = out.putArray("versions");
+        for (SchemaVersion v : schema.registry().versions()) {
+            VersionPolicy policy = schema.lifecycle().policy(v.number());
+            ObjectNode entry = versions.addObject()
                     .put("version", v.number())
                     .put("status", policy.status().name())
                     .put("major", v.major())
-                    .put("latest", v.number() == schemas.registry().latestVersion());
+                    .put("latest", v.number() == schema.registry().latestVersion());
             if (policy.deprecation() != null) {
                 entry.put("deprecation", policy.deprecation().toString());
             }
@@ -53,19 +66,23 @@ public class SchemaController {
     }
 
     /** Die Definition so, wie sie in der Datei steht bzw. hochgeladen wurde. */
-    @GetMapping("/{version}")
-    public ResponseEntity<JsonNode> definition(@PathVariable int version) {
-        return catalog.current().definition(version)
+    @GetMapping("/{id}/versions/{version}")
+    public ResponseEntity<JsonNode> definition(@PathVariable String id, @PathVariable int version) {
+        return catalog.find(id).flatMap(schema -> schema.definition(version))
                 .map(d -> ResponseEntity.ok().body((JsonNode) d))
-                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(ApiExceptionHandler.body("not-found", "Schema-Version v" + version + " gibt es nicht")));
+                .orElseGet(() -> notFound("Version v" + version + " von Schema '" + id + "' gibt es nicht"));
+    }
+
+    private static ResponseEntity<JsonNode> notFound(String message) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiExceptionHandler.body("not-found", message));
     }
 
     /** Bytes statt {@code JsonNode}, weil {@link SchemaJson#parse} strenger liest (z.B. keine doppelten Schlüssel). */
     @PostMapping
     public ResponseEntity<JsonNode> add(@RequestBody byte[] body) {
         ObjectNode definition = SchemaJson.parse(body);
-        int version = service.addSchema(definition);
-        return ResponseEntity.created(URI.create("/schemas/" + version)).body(definition);
+        Schema schema = service.addSchema(definition);
+        return ResponseEntity.created(URI.create(
+                "/schemas/" + schema.id() + "/versions/" + schema.registry().latestVersion())).body(definition);
     }
 }
