@@ -1,11 +1,13 @@
 package com.example.configproto.schema;
 
 import com.example.configproto.engine.DownSpec.DownKind;
+import com.example.configproto.engine.Expression;
 import com.example.configproto.engine.FieldDeclaration;
 import com.example.configproto.engine.FieldType;
 import com.example.configproto.engine.Json;
 import com.example.configproto.engine.MigrationSteps;
 import com.example.configproto.engine.MigrationSteps.Assign;
+import com.example.configproto.engine.MigrationSteps.Compute;
 import com.example.configproto.engine.MigrationSteps.Scale;
 import com.example.configproto.engine.MigrationSteps.Split;
 import com.example.configproto.engine.MigrationSteps.Step;
@@ -307,7 +309,8 @@ public final class SchemaJson {
                     out.add(step);
                 }
             } catch (IllegalArgumentException e) {
-                errors.add(id + (entry.has("set") ? ".template: " : entry.has("split") ? ".pattern: " : ": ") + e.getMessage());
+                String key = entry.has("expr") ? ".expr" : entry.has("set") ? ".template" : entry.has("split") ? ".pattern" : "";
+                errors.add(id + key + ": " + e.getMessage());
             }
         }
         return out;
@@ -316,8 +319,15 @@ public final class SchemaJson {
     /** {@code null}, wenn der Schritt so fehlerhaft ist, dass er sich nicht bauen lässt. */
     private Step step(JsonNode entry, String at) {
         if (entry.has("set")) {
-            checkKeys(entry, Set.of("set", "template"), at);
+            checkKeys(entry, Set.of("set", "template", "expr"), at);
             String target = requiredText(entry, "set", at);
+            if (entry.has("expr")) {
+                if (entry.has("template")) {
+                    errors.add(at + ": entweder template oder expr, nicht beides");
+                }
+                String expr = requiredText(entry, "expr", at);
+                return target == null || expr == null ? null : new Compute(target, new Expression(expr));
+            }
             String template = requiredText(entry, "template", at);
             return target == null || template == null ? null : new Assign(target, Template.parse(template));
         }

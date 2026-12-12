@@ -150,6 +150,7 @@ immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down
 | `set`, `template` | setzt ein Feld aus einer Vorlage wie bei `derived` |
 | `split`, `pattern` | zerlegt den ganzen Wert; jede benannte Gruppe füllt das gleichnamige Feld |
 | `scale`, `to`, `factor`, `divisor` | Ganzzahl mal `factor` durch `divisor` (je Standard 1), kaufmännisch gerundet |
+| `set`, `expr` | setzt ein Feld auf das Ergebnis eines Ausdrucks, siehe [unten](#rechnen-expr) |
 
 - **Typ ändern:** Ergebnisse werden in den Typ des Zielfelds umgewandelt. `port` von Zahl auf Text ist also
   `{ "set": "port", "template": "{port}" }` in beiden Richtungen, mit `"type": "string", "down": "map"` am Feld.
@@ -159,6 +160,52 @@ immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down
 - **Was sich nicht umrechnen lässt, geht nicht still verloren:** Beim Hochladen wird die Version abgelehnt, beim Schreiben
   über eine alte Version gibt es 422, beim Lesen fehlt der Wert.
 - Ein `default` wird nicht umgerechnet; am neuen Feld in der neuen Einheit angeben.
+
+### Rechnen: `expr`
+
+Für Bedingungen, Rechnungen über mehrere Felder und Änderungen in Objekten und Listen gibt es Ausdrücke in
+[JSONata](https://docs.jsonata.org). Sie sehen das ganze Dokument der Ausgangsversion:
+
+```json
+{
+  "version": 4,
+  "major": true,
+  "fields": [
+    { "name": "speed", "type": { "enum": ["fast", "normal", "slow"] }, "default": "normal",
+      "replaces": ["timeoutMs"], "down": "lossy" },
+    { "name": "labels", "down": "lossy", "type": { "array": { "object": [
+      { "name": "id", "type": "string", "required": true },
+      { "name": "key", "type": "string", "required": true },
+      { "name": "value", "type": "string" },
+      { "name": "color", "type": "string" } ] } } }
+  ],
+  "migration": {
+    "up": [
+      { "set": "speed", "expr": "timeoutMs <= 1000 ? 'fast' : timeoutMs <= 5000 ? 'normal' : timeoutMs ? 'slow'" },
+      { "set": "labels", "expr": "[labels.{'id': id, 'key': key, 'value': value, 'color': key = 'zone' ? 'blue' : 'grey'}]" }
+    ],
+    "down": [
+      { "set": "timeoutMs", "expr": "$lookup({'fast': 1000, 'normal': 5000, 'slow': 30000}, speed)" },
+      { "set": "labels", "expr": "[labels.{'id': id, 'key': key, 'value': value}]" }
+    ]
+  }
+}
+```
+
+- **Fehlende Felder** ergeben nichts, und das Ziel bleibt leer. Vergleiche mit ihnen sind falsch; deshalb prüft `speed`
+  am Ende noch `timeoutMs ?`, sonst würde aus „nicht gesetzt“ ein `slow`.
+- **Der Typ muss passen.** Anders als bei den festen Schritten wird nichts umgewandelt: `$string(port)`, `$number(port)`
+  oder `$round(timeoutMs / 1000)` selbst schreiben.
+- **Scheitert ein Ausdruck** oder passt sein Ergebnis nicht, gibt es 422 mit Feld und Grund, auch beim Lesen. Mit
+  `$error('…')` geht das absichtlich.
+- **Tippfehler** in Feldnamen der obersten Ebene fallen meist schon beim Laden auf, außer in einem Zweig, der für ein
+  leeres Dokument nicht durchlaufen wird. Namen innerhalb von Objekten (`labels.kye`) werden nicht geprüft.
+- `$now`, `$millis`, `$random` und `$shuffle` sind gesperrt, weil eine Migration immer dasselbe liefern muss.
+- **Verlust bleibt verboten.** Schickt ein alter Client `500`, käme über `fast` wieder `1000` heraus: 422. Ebenso wird das
+  Hochladen abgelehnt, wenn ein gespeicherter Wert so nicht erhalten bliebe.
+- Sieht eine alte Version nur einen Teil eines Felds (hier `labels` ohne `color`), gehört `"down": "lossy"` ans Feld.
+
+### Regeln für neue Versionen
 
 **Was beim Hochladen passiert.** Gespeichert wird immer in der neuesten Version, also werden alle Configs samt Historie
 sofort angehoben. Revisionsnummern und ETags bleiben gültig. Nur alte Revisionen, die sich nicht verlustfrei umwandeln
@@ -172,15 +219,14 @@ Version. Danach liegt die Definition als Datei im Schema-Ordner.
 | 422 | Definition ungültig (`errors`), oder gespeicherte Werte gingen verloren bzw. wären ungültig (`violations`, mit Config). Es ändert sich nichts |
 
 Der Endpunkt hat wie der ganze Prototyp keinen Zugriffsschutz. Wer ihn erreicht, kann das Schema für alle ändern und
-mit einem ungünstigen `pattern` die App ausbremsen.
+mit einem ungünstigen `pattern` oder `expr` die App ausbremsen. Er ist nur für vertrauenswürdige Absender gedacht.
 
 **Alte Dateien nicht löschen:** Jede Version baut auf der vorigen auf. Abgeschaltet wird eine Version über ihren Status
 (`GONE`).
 
-**Grenzen des JSON-Formats.** Änderungen innerhalb von Objekten und Listen (etwa ein neues Feld in `labels`), Bedingungen
-und Rechnungen über `scale` hinaus gehen damit nicht. Dafür gibt es weiterhin die Java-Schnittstelle `Migration`: als
-Spring-Bean für den betroffenen Schritt registrieren und die Version als Datei ausliefern. Fehlt sie, wird die Version
-abgelehnt.
+**Java statt JSON.** Nötig ist das kaum noch, geht aber weiterhin über die Schnittstelle `Migration`: als Spring-Bean für
+den betroffenen Schritt registrieren und die Version als Datei zusammen damit ausliefern. Fehlt eines von beiden, startet
+die App nicht.
 
 **Abgeleitete Felder und alte Clients.** Bleiben die Quellfelder bestehen (`title` aus `name`), zieht der abgeleitete Wert
 mit, wenn ein alter Client die Quelle ändert. Hat jemand ihn selbst gesetzt, wird die Änderung des alten Clients mit

@@ -176,6 +176,7 @@ function valueCell(revision) {
     return (field, schema) => {
         const view = views[schema.version];
         if (!view) return h('span', { class: 'note' }, 'wird geladen'); // Version kam nach dem Laden der Config dazu
+        if (view.error) return [h('b', {}, field.name), h('span', { class: 'note warn' }, 'nicht lesbar')];
         const value = view.document[field.name];
         return [
             h('b', {}, field.name),
@@ -225,6 +226,8 @@ async function showConfig(id, number) {
             selected
                 ? matrix(valueCell(selected), { changedFields: new Set((selected.changes || []).map(c => c.path.split(/[.[]/)[0])) })
                 : h('p', {}, `Revision ${number} ist nicht mehr in der Historie. `, h('a', { href: `#/configs/${id}` }, 'Zur aktuellen')),
+            ...(selected?.views || []).filter(v => v.error).map(v =>
+                h('p', { class: 'note warn' }, `v${v.version} kann diesen Stand nicht lesen: ${v.error}`)),
             selected?.changes?.length ? h('p', { class: 'note' }, `Hervorgehoben: in Revision ${selected.number} geändert.`) : null);
         overview.querySelector('.history').scrollTop = scrolled;
         if (focused) overview.querySelector(`a[href="${CSS.escape(focused)}"]`)?.focus();

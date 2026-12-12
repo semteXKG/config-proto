@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.configproto.Fixtures;
+import com.example.configproto.engine.Json;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -215,6 +216,71 @@ class SchemaUploadApiTest {
                             .contentType(ConfigController.MERGE_PATCH_JSON).content("{\"name\":\"y\"}"))
                     .andExpect(status().isPreconditionFailed());
         }
+    }
+
+    /** Beispiel aus dem README. */
+    private static final String COMPUTED = """
+            {"version":4,"major":true,
+             "fields":[
+               {"name":"speed","type":{"enum":["fast","normal","slow"]},"default":"normal",
+                "replaces":["timeoutMs"],"down":"lossy"},
+               {"name":"labels","down":"lossy","type":{"array":{"object":[
+                 {"name":"id","type":"string","required":true},{"name":"key","type":"string","required":true},
+                 {"name":"value","type":"string"},{"name":"color","type":"string"}]}}}],
+             "migration":{
+               "up":[
+                 {"set":"speed","expr":"timeoutMs <= 1000 ? 'fast' : timeoutMs <= 5000 ? 'normal' : timeoutMs ? 'slow'"},
+                 {"set":"labels","expr":"[labels.{'id': id, 'key': key, 'value': value, 'color': key = 'zone' ? 'blue' : 'grey'}]"}],
+               "down":[
+                 {"set":"timeoutMs","expr":"$lookup({'fast': 1000, 'normal': 5000, 'slow': 30000}, speed)"},
+                 {"set":"labels","expr":"[labels.{'id': id, 'key': key, 'value': value}]"}]}}""";
+
+    @Test
+    void expressionsComputeStoredConfigs() throws Exception {
+        String location = create(3, Fixtures.STORED);
+        String withoutOptional = create(3, "{\"name\":\"x\",\"labels\":[{\"id\":\"a\",\"key\":\"k\"}]}");
+        String v2Before = read(location, 2);
+        upload(COMPUTED).andExpect(status().isCreated());
+
+        mvc.perform(get(location)).andExpect(jsonPath("$.speed").value("slow"))
+                .andExpect(jsonPath("$.labels[0].color").value("blue"))
+                .andExpect(jsonPath("$.labels[1].color").value("grey"));
+        mvc.perform(get(withoutOptional)).andExpect(jsonPath("$.speed").value("normal"))
+                .andExpect(jsonPath("$.labels[0].value").doesNotExist());
+        assertThat(Json.parse(read(location, 2))).isEqualTo(Json.parse(v2Before));
+
+        patchConfig(location, 4, "{\"labels\":[{\"id\":\"l1\",\"key\":\"zone\",\"color\":\"red\"}]}").andExpect(status().isOk());
+        patchConfig(location, 2, "{\"timeoutMs\":1000}").andExpect(status().isOk());
+        mvc.perform(get(location)).andExpect(jsonPath("$.speed").value("fast"))
+                .andExpect(jsonPath("$.labels[0].color").value("red"));
+        patchConfig(location, 2, "{\"timeoutMs\":500}").andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value("timeoutMs"));
+    }
+
+    @Test
+    void failingExpressionsAreReportedWithoutBlockingOtherVersions() throws Exception {
+        String portAsText = """
+                {"version":4,"fields":[{"name":"timeoutMs","type":"string","default":"5000","down":"map"}],
+                 "migration":{"up":[{"set":"timeoutMs","expr":"timeoutMs < 10 ? $error('zu klein') : $string(timeoutMs)"}],
+                              "down":[{"set":"timeoutMs","expr":"$number(timeoutMs)"}]}}""";
+        String location = create(3, "{\"name\":\"x\",\"timeoutMs\":7}");
+        upload(portAsText).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value("cfg-1, timeoutMs"))
+                .andExpect(jsonPath("$.violations[0].message").value(containsString("zu klein")));
+        assertThat(file(4)).doesNotExist();
+
+        patchConfig(location, 3, "{\"timeoutMs\":70}").andExpect(status().isOk());
+        upload(portAsText).andExpect(status().isCreated());
+        patchConfig(location, 3, "{\"timeoutMs\":8}").andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error").value("migration"));
+        patchConfig(location, 4, "{\"timeoutMs\":\"lange\"}").andExpect(status().isOk());
+
+        mvc.perform(get(location).header(V, 3)).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value("timeoutMs"));
+        mvc.perform(get(location)).andExpect(jsonPath("$.timeoutMs").value("lange"));
+        mvc.perform(get("/browser" + location)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revisions[0].views[2].error").value(containsString("lange")))
+                .andExpect(jsonPath("$.revisions[0].views[3].document.timeoutMs").value("lange"));
     }
 
     @Test

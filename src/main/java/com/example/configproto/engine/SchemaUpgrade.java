@@ -21,9 +21,19 @@ public final class SchemaUpgrade {
      * @param to         Pipeline bis vN+1
      * @param stored     Dokument in vN; bleibt unverändert
      * @param violations hier landet, was verloren ginge oder ungültig wäre; Pfade in vN bzw. vN+1
-     * @return Dokument in vN+1
+     * @return Dokument in vN+1; unbrauchbar, wenn {@code violations} etwas enthält
      */
     public static ObjectNode lift(WritePipeline from, WritePipeline to, JsonNode stored, List<Violation> violations) {
+        try {
+            return liftChecked(from, to, stored, violations);
+        } catch (MigrationException e) {
+            violations.add(e.violation());
+            return Json.object();
+        }
+    }
+
+    private static ObjectNode liftChecked(WritePipeline from, WritePipeline to, JsonNode stored,
+                                          List<Violation> violations) {
         int n = from.registry().latestVersion();
         SchemaVersion next = to.registry().latest();
         ObjectNode lifted = to.registry().toLatest(stored, n);

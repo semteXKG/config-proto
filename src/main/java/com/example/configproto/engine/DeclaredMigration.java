@@ -72,7 +72,7 @@ final class DeclaredMigration implements Migration {
                 MigrationSteps.Split split = new MigrationSteps.Split(f.name(), f.down().pattern());
                 down.add(doc -> {
                     ObjectNode parts = Json.object();
-                    split.run(doc, prev, parts);
+                    split.run(doc, cur, prev, parts);
                     doc.remove(f.name());
                     doc.setAll(parts);
                 });
@@ -200,7 +200,7 @@ final class DeclaredMigration implements Migration {
     private static ObjectNode run(UnaryOperator<ObjectNode> own, List<Consumer<ObjectNode>> derived,
                                   List<MigrationSteps.Step> steps, ObjectNode doc, SchemaVersion from,
                                   SchemaVersion to) {
-        ObjectNode computed = MigrationSteps.run(steps, doc, to);
+        ObjectNode computed = MigrationSteps.run(steps, doc, from, to);
         ObjectNode result = doc.deepCopy();
         if (own != null) {
             result = own.apply(result);

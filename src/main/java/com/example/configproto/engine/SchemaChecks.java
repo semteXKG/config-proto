@@ -9,6 +9,7 @@ import com.example.configproto.engine.FieldType.EnumType;
 import com.example.configproto.engine.FieldType.IntType;
 import com.example.configproto.engine.FieldType.ObjectType;
 import com.example.configproto.engine.FieldType.StringType;
+import com.example.configproto.engine.MigrationSteps.Compute;
 import com.example.configproto.engine.MigrationSteps.Scale;
 import com.example.configproto.engine.MigrationSteps.Step;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -153,7 +154,7 @@ final class SchemaChecks {
                     errors.add(id + ": ersetzt " + f.replaces() + " und braucht daher down: map oder lossy");
                 }
                 // Regel 4 (Ersatz eines Enum-Feldes): jeder Wert braucht ein Mapping
-                if (f.type() instanceof EnumType e) {
+                if (f.type() instanceof EnumType e && !DeclaredMigration.hasSteps(f, prev, cur)) {
                     Optional<EnumType> replacedEnum = f.replaces().stream()
                             .map(prev::field).flatMap(Optional::stream)
                             .map(FieldDeclaration::type)
@@ -167,7 +168,8 @@ final class SchemaChecks {
                 if (f.required() && !old.required() && !(f.defaultSpec() instanceof Static)) {
                     errors.add(id + ": war bisher optional und kann nur mit default zum Pflichtfeld werden");
                 }
-                if (f.type() instanceof EnumType e && old.type() instanceof EnumType oldEnum) {
+                if (f.type() instanceof EnumType e && old.type() instanceof EnumType oldEnum
+                        && !DeclaredMigration.hasSteps(f, prev, cur)) {
                     List<String> added = e.values().stream().filter(v -> !oldEnum.values().contains(v)).toList();
                     checkEnumMapping(id, added, f, oldEnum, errors);
                 }
@@ -229,8 +231,8 @@ final class SchemaChecks {
             if (!existing && (f.defaultSpec() instanceof Derived || f.down().pattern() != null)) {
                 errors.add(id + ": derived bzw. downPattern und migration schließen sich aus");
             }
-            if (DeclaredMigration.enumMapping(f, prev).isPresent()) {
-                errors.add(id + ": Enum-Werte werden über enumDownMapping abgebildet, nicht über migration");
+            if (!f.enumDownMapping().isEmpty() || !f.enumUpMapping().isEmpty()) {
+                errors.add(id + ": enumDownMapping bzw. enumUpMapping und migration schließen sich aus");
             }
             if (!upTargets.contains(f.name())) {
                 errors.add(id + ": migration.down setzt " + old + ", aber migration.up setzt " + f.name() + " nicht");
@@ -272,6 +274,10 @@ final class SchemaChecks {
             String id = at + "[" + i + "]";
             checkStepFields(id, step, step.sources(), from, errors);
             checkStepFields(id, step, step.targets(), to, errors);
+            if (step instanceof Compute compute) {
+                compute.expression().unknownField(Compute.names(from)).ifPresent(name ->
+                        errors.add(id + ".expr: Feld '" + name + "' gibt es in v" + from.number() + " nicht"));
+            }
             for (String target : step.targets()) {
                 if (!seen.add(target)) {
                     errors.add(id + ": '" + target + "' wird mehrfach gesetzt");
@@ -288,7 +294,7 @@ final class SchemaChecks {
                 errors.add(id + ": Feld '" + name + "' gibt es in v" + version.number() + " nicht");
             } else if (step instanceof Scale && !(field.get().type() instanceof IntType)) {
                 errors.add(id + ": scale geht nur mit int, '" + name + "' ist das in v" + version.number() + " nicht");
-            } else {
+            } else if (!(step instanceof Compute)) {
                 checkScalar(id, field.get(), errors);
             }
         }

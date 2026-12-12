@@ -2,6 +2,7 @@ package com.example.configproto.api;
 
 import com.example.configproto.engine.Conflict;
 import com.example.configproto.engine.ConflictException;
+import com.example.configproto.engine.MigrationException;
 import com.example.configproto.engine.SchemaDefinitionException;
 import com.example.configproto.engine.UnknownVersionException;
 import com.example.configproto.engine.UnprocessableException;
@@ -43,6 +44,14 @@ public class ApiExceptionHandler {
         for (Violation v : e.violations()) {
             violations.addObject().put("path", v.path()).put("message", v.message());
         }
+        return ResponseEntity.unprocessableEntity().body(body);
+    }
+
+    @ExceptionHandler(MigrationException.class)
+    ResponseEntity<JsonNode> migration(MigrationException e) {
+        ObjectNode body = body("migration", "Umrechnung zwischen Schema-Versionen fehlgeschlagen: " + e.getMessage());
+        body.putArray("violations").addObject()
+                .put("path", e.violation().path()).put("message", e.violation().message());
         return ResponseEntity.unprocessableEntity().body(body);
     }
 

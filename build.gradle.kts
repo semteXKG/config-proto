@@ -20,6 +20,8 @@ repositories {
 
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
+    // Ausdrücke in Migrationen; reines Java ohne weitere Abhängigkeiten
+    implementation("com.dashjoin:jsonata:0.9.11")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("net.jqwik:jqwik:1.9.2")

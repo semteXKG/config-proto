@@ -7,6 +7,7 @@ import com.example.configproto.engine.FieldDeclaration;
 import com.example.configproto.engine.FieldType;
 import com.example.configproto.engine.Json;
 import com.example.configproto.engine.JsonDiff;
+import com.example.configproto.engine.MigrationException;
 import com.example.configproto.engine.MigrationSteps;
 import com.example.configproto.engine.Op;
 import com.example.configproto.engine.SchemaRegistry;
@@ -112,7 +113,20 @@ public class BrowserController {
         return out;
     }
 
+    /** Scheitert eine Umrechnung, betrifft das nur diese Version; die anderen bleiben sichtbar. */
     private ObjectNode view(JsonNode stored, SchemaVersion version) {
+        try {
+            return convertedView(stored, version);
+        } catch (MigrationException e) {
+            ObjectNode out = Json.object().put("version", version.number()).put("error", e.getMessage());
+            out.putObject("document");
+            out.putArray("defaults");
+            out.putArray("incomplete");
+            return out;
+        }
+    }
+
+    private ObjectNode convertedView(JsonNode stored, SchemaVersion version) {
         WritePipeline pipeline = schemas.current().pipeline();
         SchemaRegistry registry = pipeline.registry();
         int k = version.number();
