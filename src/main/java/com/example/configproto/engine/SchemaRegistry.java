@@ -1,6 +1,5 @@
 package com.example.configproto.engine;
 
-import com.example.configproto.engine.DownSpec.DownKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
@@ -13,11 +12,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
-/** Alle Schema-Versionen und Migrationen. Prüft die Deklarationen beim Erzeugen (Startfehler). */
+/**
+ * Alle Schema-Versionen und die Schritte dazwischen. Prüft die Deklarationen beim Erzeugen (Startfehler).
+ *
+ * <p>Einfache Schritte leitet {@link DeclaredMigration} aus den Deklarationen ab. Eine {@link Migration} muss nur
+ * registriert werden, wo ein Feld echte Logik braucht, und nur für diese Felder.
+ */
 public final class SchemaRegistry {
 
     private final NavigableMap<Integer, SchemaVersion> versions = new TreeMap<>();
-    private final Map<Integer, Migration> migrations = new HashMap<>();
+    /** Schritt v→v+1 unter dem Schlüssel v. */
+    private final Map<Integer, Migration> steps = new HashMap<>();
 
     public SchemaRegistry(List<SchemaVersion> versions, List<Migration> migrations) {
         List<String> errors = new ArrayList<>();
@@ -26,14 +31,18 @@ public final class SchemaRegistry {
                 errors.add("Version v" + v.number() + " doppelt registriert");
             }
         }
+        Map<Integer, Migration> own = new HashMap<>();
         for (Migration m : migrations) {
-            if (this.migrations.put(m.fromVersion(), m) != null) {
+            if (own.put(m.fromVersion(), m) != null) {
                 errors.add("Migration ab v" + m.fromVersion() + " doppelt registriert");
             }
         }
-        errors.addAll(SchemaChecks.check(this.versions, this.migrations));
+        errors.addAll(SchemaChecks.check(this.versions, own));
         if (!errors.isEmpty()) {
             throw new SchemaDefinitionException(errors);
+        }
+        for (int v = oldestVersion(); v < latestVersion(); v++) {
+            steps.put(v, new DeclaredMigration(this.versions.get(v), this.versions.get(v + 1), own.get(v)));
         }
     }
 
@@ -66,7 +75,7 @@ public final class SchemaRegistry {
         version(k);
         ObjectNode doc = asObject(latestDoc).deepCopy();
         for (int v = latestVersion(); v > k; v--) {
-            doc = migrations.get(v - 1).down(doc);
+            doc = steps.get(v - 1).down(doc);
         }
         return doc;
     }
@@ -76,36 +85,72 @@ public final class SchemaRegistry {
         version(k);
         ObjectNode result = asObject(doc).deepCopy();
         for (int v = k; v < latestVersion(); v++) {
-            result = migrations.get(v).up(result);
+            result = steps.get(v).up(result);
         }
         return result;
     }
 
     /**
      * Felder der neuesten Version, für die {@code up(down(x, K), K)} den Wert exakt wiederherstellt: sichtbar
-     * in vK oder verlustfrei (map) auf vK-Felder abgebildet. Ausgenommen sind hidden (drop) und lossy Felder.
+     * in vK oder verlustfrei (map) auf vK-Felder abgebildet. Ausgenommen sind hidden (drop) und lossy Felder
+     * sowie Enums, deren down-Mapping nicht umkehrbar ist.
      */
     public Set<String> roundTripStableFields(int k) {
         version(k);
         Set<String> stable = new LinkedHashSet<>();
         for (FieldDeclaration f : latest().fields()) {
-            if (isStable(f, k)) {
+            if (isStable(f.name(), latestVersion(), k)) {
                 stable.add(f.name());
             }
         }
         return stable;
     }
 
-    private boolean isStable(FieldDeclaration f, int k) {
-        if (f.since() <= k) {
+    private boolean isStable(String name, int inVersion, int k) {
+        if (inVersion <= k) {
             return true;
         }
-        if (f.down().kind() != DownKind.MAP || f.replaces().isEmpty()) {
-            return false;
+        FieldDeclaration f = versions.get(inVersion).field(name).orElseThrow();
+        return DeclaredMigration.losslessCarriers(f, versions.get(inVersion - 1))
+                .map(carriers -> carriers.stream().allMatch(c -> isStable(c, inVersion - 1, k)))
+                .orElse(false);
+    }
+
+    /** Ob ein alter Client einen Wert ersetzen darf, den seine Version nicht verlustfrei darstellt. */
+    enum Overwrite {
+        /** Enum-Feld: der Client ersetzt den ganzen Wert bewusst, sonst geht nichts verloren. */
+        ALLOWED,
+        /** Enum-Feld, aber im Schema mit {@code enumOverwritableFromOlder: false} abgeschaltet. */
+        FORBIDDEN_BY_SCHEMA,
+        /** Kein Enum-Feld: der Wert enthält womöglich Teile, die der Client nie gesehen hat (z.B. {@code url}). */
+        WOULD_LOSE_HIDDEN_PARTS
+    }
+
+    /**
+     * Entscheidet für ein Feld der neuesten Version, ob ein vK-Client einen für ihn nicht darstellbaren Wert
+     * ersetzen darf. Voraussetzung ist, dass zwischen vK und vN nur Enum-Mappings und Umbenennungen liegen.
+     */
+    Overwrite overwriteFrom(DocPath latestPath, int k) {
+        if (latestPath.segments().size() != 1 || latestPath.topLevelField() == null) {
+            return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
         }
-        SchemaVersion before = versions.get(f.since() - 1);
-        return f.replaces().stream()
-                .allMatch(r -> before.field(r).map(rf -> isStable(rf, k)).orElse(false));
+        FieldDeclaration newest = latest().field(latestPath.topLevelField()).orElse(null);
+        FieldDeclaration f = newest;
+        for (int v = latestVersion(); v > k; v--) {
+            if (f == null || !(f.type() instanceof FieldType.EnumType)) {
+                return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
+            }
+            SchemaVersion before = versions.get(v - 1);
+            if (DeclaredMigration.reasonForOwnCode(f, before).isPresent()) {
+                return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
+            }
+            String oldName = before.has(f.name()) || f.replaces().isEmpty() ? f.name() : f.replaces().get(0);
+            f = before.field(oldName).orElse(null);
+        }
+        if (f == null) {
+            return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
+        }
+        return newest.enumOverwritableFromOlder() ? Overwrite.ALLOWED : Overwrite.FORBIDDEN_BY_SCHEMA;
     }
 
     /**

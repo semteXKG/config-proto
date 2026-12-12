@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * Wendet ein Delta (in vN) auf den gespeicherten Stand an und klassifiziert dabei jede Op.
@@ -22,7 +23,8 @@ import java.util.List;
  *   <li>{@code s != r} und {@code s != from}: parallele Änderung → Konflikt (Policy entscheidet).</li>
  *   <li>{@code s == r}, aber {@code r != from}: niemand hat parallel geändert, aber die Lens hat die Basis
  *       nicht verlustfrei durch vK transportiert. Die Op würde Information überschreiben, die der Client nie
- *       gesehen hat → Fidelity-Fehler (422), kein Konflikt.</li>
+ *       gesehen hat → Fidelity-Fehler (422), kein Konflikt. Ausnahme: {@code overwritable} erlaubt es, weil der
+ *       Client den ganzen Wert bewusst ersetzt (Enum-Felder).</li>
  *   <li>sonst: anwenden.</li>
  * </ol>
  */
@@ -36,7 +38,7 @@ public final class DeltaApplier {
     }
 
     public static Outcome apply(List<Op> delta, JsonNode stored, JsonNode storedEffective, JsonNode baseEffective,
-                                ConflictPolicy policy) {
+                                ConflictPolicy policy, Predicate<DocPath> overwritable) {
         ObjectNode result = stored != null && stored.isObject() ? ((ObjectNode) stored).deepCopy() : Json.object();
         List<Conflict> conflicts = new ArrayList<>();
         List<Conflict> resolved = new ArrayList<>();
@@ -65,7 +67,7 @@ public final class DeltaApplier {
                 }
                 continue;
             }
-            if (!concurrent && !Json.same(r, op.from())) {
+            if (!concurrent && !Json.same(r, op.from()) && !overwritable.test(op.path())) {
                 lossy.add(op);
                 continue;
             }

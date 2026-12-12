@@ -14,7 +14,7 @@ Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wra
 
 | Paket | Inhalt |
 |---|---|
-| `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `Migration`, `FieldDeclaration`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
+| `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `FieldDeclaration`, `DeclaredMigration` (leitet Migrationen ab), `Migration` (eigener Code), `EnumMapping`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
 | `schema/example/` | Beispiel-Schema v1–v3 aus SPEC.md |
 | `store/` | In-Memory-Store mit begrenzter Revisionshistorie (ETag = Revisionsnummer) |
 | `api/` | Controller, `ConfigService`, Fehler-Mapping, `config.*`-Properties |
@@ -43,6 +43,34 @@ Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wra
    Löschen stehen (sonst würde es beim PUT-Pfad als „weggelassen = unverändert“ verschluckt).
 7. **Versionen:** unbekannt und älter als das Fenster → 410, neuer als die neueste → 400.
    `STORED_WINS`/`CLIENT_WINS` melden aufgelöste Konflikte im Header `Config-Conflicts-Resolved`.
+8. **Einfache Migrationen werden aus den Deklarationen abgeleitet** (siehe nächster Abschnitt). Lässt ein
+   Schritt ein Feld zurück, das die Zielversion nicht kennt, bricht er mit einem Fehler ab.
+
+## Schema ändern
+
+Neue Felder deklarieren, in eine neue `SchemaVersion` aufnehmen, fertig – solange die Deklaration reicht:
+
+| Deklaration | Abgeleitete Migration |
+|---|---|
+| `down: DROP` | `down` entfernt das Feld, `up` lässt es weg (der Default greift beim Lesen) |
+| `replaces("alt")`, gleicher Typ, `down: MAP` | Umbenennung in beide Richtungen |
+| `replaces("alt")` + `enumDownMapping` | Umbenennung und Werte-Mapping in beide Richtungen |
+| Enum-Feld mit neuen Werten + `enumDownMapping` | neue Werte werden beim `down` abgebildet |
+| Feld entfällt ohne `replaces` (nur Major) | `up` entfernt das Feld |
+
+Ist `enumDownMapping` nicht eindeutig umkehrbar (zwei neue Werte → ein alter), legt `enumUpMapping` fest,
+welcher neue Wert beim `up` gilt.
+
+**Neue Enum-Werte und alte Clients.** Kommt in v2 `c` dazu und v1 sieht dafür `b`, gilt für v1-Clients:
+
+- `b` zurückschicken heißt „nicht geändert“, `c` bleibt gespeichert.
+- Einen anderen Wert (oder `null`) schicken ersetzt `c`. Soll das nicht gehen, am Feld
+  `.enumOverwritableFromOlder(false)` setzen; dann gibt es 422. Es zählt die Deklaration der neuesten Version.
+- Der Schalter greift nicht bei echten Konflikten (If-Match): dort entscheidet `conflict-policy`, und
+  `CLIENT_WINS` überschreibt auch dann.
+
+Alles andere (berechnete Werte, mehrere Quellfelder, Typwechsel, `LOSSY`) braucht eine eigene `Migration` – nur
+für die betroffenen Felder. Fehlt sie, startet die App nicht. Im Beispiel-Schema ist das nur `url`.
 
 ## Konfiguration
 

@@ -129,10 +129,69 @@ class SchemaChecksTest {
     }
 
     @Test
-    void missingMigrationIsAStartError() {
+    void stepsCoveredByDeclarationsNeedNoMigration() {
+        FieldDeclaration retries = field("retries", INT).since(2).defaultStatic(3).build();
+
+        assertThatCode(() -> new SchemaRegistry(
+                List.of(new SchemaVersion(1, true, List.of(NAME)),
+                        new SchemaVersion(2, false, List.of(NAME, retries))),
+                List.of()))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void fieldsThatNeedLogicRequireAMigration() {
+        FieldDeclaration host = field("host", STRING).build();
+        FieldDeclaration port = field("port", INT).build();
+        FieldDeclaration url = field("url", STRING).since(2).replaces("host", "port")
+                .defaultDerived("http://{host}:{port}", "host", "port")
+                .down(DownKind.LOSSY, "parsen").build();
+        FieldDeclaration display = field("display", STRING).since(2).defaultDerived("{host}", "host").build();
+        FieldDeclaration portAsText = field("port", STRING).build();
+
+        for (List<FieldDeclaration> v2 : List.of(
+                List.of(NAME, url), List.of(NAME, host, port, display), List.of(NAME, host, portAsText))) {
+            List<SchemaVersion> versions = List.of(
+                    new SchemaVersion(1, true, List.of(NAME, host, port)), new SchemaVersion(2, true, v2));
+            assertStartFailure(() -> new SchemaRegistry(versions, List.of()), "braucht eine eigene Migration");
+            assertThatCode(() -> new SchemaRegistry(versions, List.of(identity(1)))).doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    void migrationForAStepThatDoesNotExistIsAStartError() {
         assertStartFailure(() -> new SchemaRegistry(
-                        List.of(new SchemaVersion(1, true, List.of(NAME)), new SchemaVersion(2, false, List.of(NAME))),
-                        List.of()),
-                "Migration");
+                List.of(new SchemaVersion(1, true, List.of(NAME))), List.of(identity(1))), "v1→v2");
+    }
+
+    @Test
+    void ambiguousOrMissingEnumUpMappingIsAStartError() {
+        FieldDeclaration mode = field("mode", FieldType.enumOf("fast", "safe")).build();
+        FieldDeclaration.Builder profile = field("profile", FieldType.enumOf("PERF", "TURBO")).since(2)
+                .replaces("mode").down(DownKind.MAP, "profile → mode")
+                .enumDownMapping(Map.of("PERF", "fast", "TURBO", "fast"));
+        java.util.function.Function<Map<String, String>, Runnable> build = up -> () -> new SchemaRegistry(
+                List.of(new SchemaVersion(1, true, List.of(NAME, mode)),
+                        new SchemaVersion(2, false, List.of(NAME, profile.enumUpMapping(up).build()))),
+                List.of());
+
+        // fast ist mehrdeutig, safe hat gar kein Ziel
+        assertStartFailure(build.apply(Map.of()), "'fast'");
+        assertStartFailure(build.apply(Map.of()), "'safe'");
+        assertStartFailure(build.apply(Map.of("fast", "PERF", "safe", "GIBTSNICHT")), "'GIBTSNICHT'");
+        assertThatCode(() -> build.apply(Map.of("fast", "PERF", "safe", "PERF")).run()).doesNotThrowAnyException();
+    }
+
+    @Test
+    void enumUpMappingMustBeConsistentWithDownMapping() {
+        FieldDeclaration mode = field("mode", FieldType.enumOf("fast", "safe")).build();
+        FieldDeclaration crossed = field("profile", FieldType.enumOf("PERF", "SAFE")).since(2)
+                .replaces("mode").down(DownKind.MAP, "profile → mode")
+                .enumDownMapping(Map.of("PERF", "fast", "SAFE", "safe"))
+                .enumUpMapping(Map.of("fast", "SAFE")).build();
+
+        assertStartFailure(() -> new SchemaRegistry(
+                List.of(new SchemaVersion(1, true, List.of(NAME, mode)),
+                        new SchemaVersion(2, false, List.of(NAME, crossed))), List.of()), "'fast'");
     }
 }

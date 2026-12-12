@@ -14,6 +14,12 @@ import java.util.Objects;
  * @param replaces        Felder der Vorgängerversion, die dieses Feld ersetzt (z.B. {@code url} ersetzt
  *                        {@code host} und {@code port}). Daraus werden u.a. 422-Pfade nach vK zurückgemappt.
  * @param enumDownMapping für Enum-Felder: Abbildung jedes neuen Werts auf einen Wert der Vorgängerversion.
+ *                        Die Engine leitet daraus die Migration in beide Richtungen ab.
+ * @param enumUpMapping   alter Wert → neuer Wert, nur nötig, wo sich {@code enumDownMapping} nicht eindeutig
+ *                        umkehren lässt.
+ * @param enumOverwritableFromOlder für Enum-Felder: Darf ein alter Client einen gespeicherten Wert, den er nicht
+ *                        kennt und nur als Ersatzwert sieht, durch einen anderen ersetzen oder löschen? Es gilt die
+ *                        Deklaration der neuesten Version.
  */
 public record FieldDeclaration(
         String name,
@@ -25,7 +31,9 @@ public record FieldDeclaration(
         DownSpec down,
         boolean creatableFromOlder,
         List<String> replaces,
-        Map<String, String> enumDownMapping) {
+        Map<String, String> enumDownMapping,
+        Map<String, String> enumUpMapping,
+        boolean enumOverwritableFromOlder) {
 
     public FieldDeclaration {
         Objects.requireNonNull(name, "name");
@@ -35,6 +43,7 @@ public record FieldDeclaration(
         Objects.requireNonNull(down, "down");
         replaces = List.copyOf(replaces);
         enumDownMapping = Map.copyOf(enumDownMapping);
+        enumUpMapping = Map.copyOf(enumUpMapping);
     }
 
     public boolean required() {
@@ -56,6 +65,8 @@ public record FieldDeclaration(
         private boolean creatableFromOlder = true;
         private List<String> replaces = List.of();
         private Map<String, String> enumDownMapping = Map.of();
+        private Map<String, String> enumUpMapping = Map.of();
+        private boolean enumOverwritableFromOlder = true;
 
         private Builder(String name, FieldType type) {
             this.name = name;
@@ -120,9 +131,19 @@ public record FieldDeclaration(
             return this;
         }
 
+        public Builder enumUpMapping(Map<String, String> mapping) {
+            this.enumUpMapping = mapping;
+            return this;
+        }
+
+        public Builder enumOverwritableFromOlder(boolean overwritable) {
+            this.enumOverwritableFromOlder = overwritable;
+            return this;
+        }
+
         public FieldDeclaration build() {
             return new FieldDeclaration(name, type, since, presence, defaultSpec, materializeDefault, down,
-                    creatableFromOlder, replaces, enumDownMapping);
+                    creatableFromOlder, replaces, enumDownMapping, enumUpMapping, enumOverwritableFromOlder);
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.configproto.engine;
 
+import com.example.configproto.engine.SchemaRegistry.Overwrite;
 import com.example.configproto.engine.UnprocessableException.Kind;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -71,7 +72,8 @@ public final class WritePipeline {
         // anwenden
         ObjectNode storedEffective = Normalizer.normalize(current, vn.fields());
         ObjectNode baseEffective = Normalizer.normalize(rev, vn.fields());
-        DeltaApplier.Outcome outcome = DeltaApplier.apply(delta, current, storedEffective, baseEffective, policy);
+        DeltaApplier.Outcome outcome = DeltaApplier.apply(delta, current, storedEffective, baseEffective, policy,
+                path -> registry.overwriteFrom(path, k) == Overwrite.ALLOWED);
         if (!outcome.conflicts().isEmpty()) {
             throw new ConflictException(outcome.conflicts());
         }
@@ -140,10 +142,14 @@ public final class WritePipeline {
                     .filter(c -> mapped.contains(c.topLevelField()) || mapped.contains(c.toString()))
                     .map(DocPath::toString)
                     .toList();
-            String reason = " ist in v" + n + " nicht darstellbar: " + op.path()
-                    + " enthält Information, die in v" + k + " nicht sichtbar ist und verloren ginge (gespeichert: "
-                    + Json.render(op.path().get(baseEffective)) + ", aus v" + k + " rekonstruiert: "
-                    + Json.render(op.from()) + ")";
+            String stored = Json.render(op.path().get(baseEffective));
+            String reason = registry.overwriteFrom(op.path(), k) == Overwrite.FORBIDDEN_BY_SCHEMA
+                    ? " ist aus v" + k + " nicht erlaubt: gespeichert ist " + stored + ", ein Wert, den v" + k
+                            + " nicht kennt, und " + op.path() + " ist mit enumOverwritableFromOlder: false deklariert"
+                    : " ist in v" + n + " nicht darstellbar: " + op.path()
+                            + " enthält Information, die in v" + k
+                            + " nicht sichtbar ist und verloren ginge (gespeichert: " + stored + ", aus v" + k
+                            + " rekonstruiert: " + Json.render(op.from()) + ")";
             for (String p : hit.isEmpty() ? mapped : hit) {
                 out.add(new Violation(p, "Änderung an " + p + reason));
             }

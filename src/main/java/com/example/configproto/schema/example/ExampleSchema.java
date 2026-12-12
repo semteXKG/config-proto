@@ -28,11 +28,11 @@ import java.util.Map;
  *   <li>v2: + timeoutMs (default 5000), + labels ({id,key,value}[], default [])</li>
  *   <li>v3 (major): host+port → url (derived, down lossy), mode → profile (PERF|SAFE)</li>
  * </ul>
+ *
+ * <p>Nur {@code url} braucht eigenen Migrationscode. {@code timeoutMs}, {@code labels} und {@code profile} leitet
+ * die Engine aus den Deklarationen ab.
  */
 public final class ExampleSchema {
-
-    private static final Map<String, String> MODE_TO_PROFILE = Map.of("fast", "PERF", "safe", "SAFE");
-    private static final Map<String, String> PROFILE_TO_MODE = Map.of("PERF", "fast", "SAFE", "safe");
 
     public static final FieldDeclaration NAME = field("name", STRING).required().build();
     public static final FieldDeclaration HOST = field("host", STRING).build();
@@ -69,7 +69,7 @@ public final class ExampleSchema {
             .optional()
             .replaces("mode")
             .down(DownKind.MAP, "PERF→fast, SAFE→safe")
-            .enumDownMapping(PROFILE_TO_MODE)
+            .enumDownMapping(Map.of("PERF", "fast", "SAFE", "safe"))
             .build();
 
     private ExampleSchema() {
@@ -87,42 +87,20 @@ public final class ExampleSchema {
     }
 
     public static List<Migration> migrations() {
-        return List.of(
-                Migration.of(1, ExampleSchema::v1ToV2, ExampleSchema::v2ToV1),
-                Migration.of(2, ExampleSchema::v2ToV3, ExampleSchema::v3ToV2));
+        return List.of(Migration.of(2, ExampleSchema::hostPortToUrl, ExampleSchema::urlToHostPort));
     }
 
-    static ObjectNode v1ToV2(ObjectNode doc) {
-        // Neue Felder werden nicht materialisiert (materializeDefault: false).
-        return doc.deepCopy();
-    }
-
-    static ObjectNode v2ToV1(ObjectNode doc) {
-        ObjectNode d = doc.deepCopy();
-        d.remove("timeoutMs");
-        d.remove("labels");
-        return d;
-    }
-
-    static ObjectNode v2ToV3(ObjectNode doc) {
+    static ObjectNode hostPortToUrl(ObjectNode doc) {
         ObjectNode d = doc.deepCopy();
         JsonNode host = d.remove("host");
         JsonNode port = d.remove("port");
         if (!d.has("url") && present(host)) {
             d.put("url", "http://" + host.asText() + (present(port) ? ":" + port.asText() : ""));
         }
-        JsonNode mode = d.remove("mode");
-        if (present(mode)) {
-            String profile = MODE_TO_PROFILE.get(mode.asText());
-            if (profile == null) {
-                throw new IllegalArgumentException("mode '" + mode.asText() + "' hat kein Mapping nach profile");
-            }
-            d.put("profile", profile);
-        }
         return d;
     }
 
-    static ObjectNode v3ToV2(ObjectNode doc) {
+    static ObjectNode urlToHostPort(ObjectNode doc) {
         ObjectNode d = doc.deepCopy();
         JsonNode url = d.remove("url");
         if (present(url)) {
@@ -138,14 +116,6 @@ public final class ExampleSchema {
                 // Als lossy deklariert: eine nicht parsbare url ist in v2 nicht darstellbar. Lesen liefert dann
                 // weder host noch port; Writes, die sie berühren, scheitern am Fidelity-Check (422).
             }
-        }
-        JsonNode profile = d.remove("profile");
-        if (present(profile)) {
-            String mode = PROFILE_TO_MODE.get(profile.asText());
-            if (mode == null) {
-                throw new IllegalStateException("profile '" + profile.asText() + "' hat kein down-Mapping");
-            }
-            d.put("mode", mode);
         }
         return d;
     }

@@ -6,6 +6,9 @@ import java.util.function.UnaryOperator;
 /**
  * Lens zwischen Version {@code fromVersion} und {@code fromVersion + 1}.
  *
+ * <p>Nur für Felder nötig, die echte Logik brauchen. Entfernen, Umbenennen und Enum-Mapping leitet die Engine aus
+ * den Deklarationen ab ({@link DeclaredMigration}) und führt sie nach dieser Migration aus.
+ *
  * <p>Vertrag: rein (keine Zufallswerte, keine Zeitstempel, kein I/O), verändert das Eingabedokument nie und
  * ist nach Release unveränderlich.
  */

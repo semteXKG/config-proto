@@ -36,10 +36,13 @@ final class SchemaChecks {
         }
         for (int v = versions.firstKey(); v < versions.lastKey(); v++) {
             Migration m = migrations.get(v);
-            if (m == null) {
-                errors.add("Migration v" + v + "→v" + (v + 1) + " fehlt");
-            } else if (m.toVersion() != v + 1) {
+            if (m != null && m.toVersion() != v + 1) {
                 errors.add("Migration ab v" + v + " muss nach v" + (v + 1) + " führen");
+            }
+        }
+        for (int v : migrations.keySet()) {
+            if (!versions.containsKey(v) || !versions.containsKey(v + 1)) {
+                errors.add("Migration v" + v + "→v" + (v + 1) + " gehört zu keinem registrierten Schritt");
             }
         }
         SchemaVersion first = versions.firstEntry().getValue();
@@ -49,9 +52,16 @@ final class SchemaChecks {
             }
         }
         for (SchemaVersion current : versions.values()) {
+            for (FieldDeclaration f : current.fields()) {
+                if (!f.enumOverwritableFromOlder() && !(f.type() instanceof EnumType)) {
+                    errors.add("v" + current.number() + "." + f.name()
+                            + ": enumOverwritableFromOlder: false gilt nur für Enum-Felder");
+                }
+            }
             SchemaVersion previous = versions.get(current.number() - 1);
             if (previous != null) {
                 checkVersion(previous, current, errors);
+                checkDerivable(previous, current, migrations.containsKey(previous.number()), errors);
             }
         }
         return errors;
@@ -118,6 +128,41 @@ final class SchemaChecks {
         for (FieldDeclaration p : prev.fields()) {
             if (!cur.has(p.name()) && !replacedHere.contains(p.name()) && !cur.major()) {
                 errors.add(at + ": Feld '" + p.name() + "' entfällt ohne replaces – nur in einer Major-Version erlaubt");
+            }
+        }
+    }
+
+    /** Was die Engine nicht aus der Deklaration ableiten kann, braucht eine eigene Migration. */
+    private static void checkDerivable(SchemaVersion prev, SchemaVersion cur, boolean hasOwnMigration,
+                                       List<String> errors) {
+        for (FieldDeclaration f : cur.fields()) {
+            String id = "v" + cur.number() + "." + f.name();
+            Optional<String> reason = DeclaredMigration.reasonForOwnCode(f, prev);
+            if (reason.isPresent()) {
+                if (!hasOwnMigration) {
+                    errors.add(id + ": braucht eine eigene Migration v" + prev.number() + "→v" + cur.number()
+                            + ", denn " + reason.get());
+                }
+            } else {
+                DeclaredMigration.enumMapping(f, prev).ifPresent(m -> checkEnumUp(id, m, errors));
+            }
+        }
+    }
+
+    private static void checkEnumUp(String id, EnumMapping mapping, List<String> errors) {
+        for (String old : mapping.oldType().values()) {
+            List<String> candidates = mapping.sourcesOf(old);
+            Optional<String> target = mapping.up(old);
+            if (target.isEmpty()) {
+                errors.add(id + ": alter Enum-Wert '" + old + "' braucht ein enumUpMapping ("
+                        + (candidates.isEmpty() ? "kein neuer Wert bildet darauf ab" : "mehrdeutig: " + candidates)
+                        + ")");
+            } else if (!mapping.newType().values().contains(target.get())) {
+                errors.add(id + ": enumUpMapping '" + old + "' → '" + target.get() + "' zeigt auf keinen neuen Wert "
+                        + mapping.newType().values());
+            } else if (!candidates.isEmpty() && !candidates.contains(target.get())) {
+                errors.add(id + ": enumUpMapping '" + old + "' → '" + target.get()
+                        + "' widerspricht dem down-Mapping, erlaubt: " + candidates);
             }
         }
     }
