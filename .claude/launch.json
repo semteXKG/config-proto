@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "config-proto",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "$env:JAVA_HOME='C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot'; .\\gradlew.bat bootRun --console=plain"
+      ],
+      "port": 8080
+    }
+  ]
+}
