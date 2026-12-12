@@ -1,0 +1,6 @@
+* text=auto
+
+# Wrapper-Skripte brauchen die zur Plattform passenden Zeilenenden
+/gradlew        text eol=lf
+*.bat           text eol=crlf
+*.jar           binary

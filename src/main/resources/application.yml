@@ -1,0 +1,8 @@
+config:
+  conflict-policy: REJECT     # REJECT | STORED_WINS | CLIENT_WINS
+  history-limit: 50           # Revisionen pro Config, die für If-Match vorgehalten werden
+  versions:
+    1:
+      status: DEPRECATED      # SUPPORTED | DEPRECATED | READ_ONLY | GONE
+      deprecation: "2026-06-01T00:00:00Z"
+      sunset: "2027-06-30T00:00:00Z"
