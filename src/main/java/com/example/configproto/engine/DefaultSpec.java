@@ -22,12 +22,17 @@ public sealed interface DefaultSpec {
     }
 
     /**
-     * Abgeleiteter Wert aus anderen Feldern. Die Berechnung selbst steckt in der {@link Migration}; hier steht
-     * deklarativ, woraus abgeleitet wird, damit die Startprüfungen greifen können.
+     * Abgeleiteter Wert aus anderen Feldern. Mit {@code template} rechnet die Engine selbst. Ohne steckt die
+     * Berechnung in einer eigenen {@link Migration}, und {@code rule} beschreibt sie nur; {@code sources} steht
+     * trotzdem hier, damit die Startprüfungen greifen können.
      */
-    record Derived(List<String> sources, String rule) implements DefaultSpec {
+    record Derived(List<String> sources, String rule, Template template) implements DefaultSpec {
         public Derived {
             sources = List.copyOf(sources);
+        }
+
+        public Derived(Template template) {
+            this(template.sources(), template.text(), template);
         }
     }
 

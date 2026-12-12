@@ -24,7 +24,8 @@ import java.util.function.Predicate;
  *   <li>{@code s == r}, aber {@code r != from}: niemand hat parallel geändert, aber die Lens hat die Basis
  *       nicht verlustfrei durch vK transportiert. Die Op würde Information überschreiben, die der Client nie
  *       gesehen hat → Fidelity-Fehler (422), kein Konflikt. Ausnahme: {@code overwritable} erlaubt es, weil der
- *       Client den ganzen Wert bewusst ersetzt (Enum-Felder).</li>
+ *       Client den ganzen Wert bewusst ersetzt (Enum-Felder). Ist gar nichts gespeichert (der Unterschied kommt
+ *       nur aus verschiedenen Defaults), gibt es auch nichts zu verlieren.</li>
  *   <li>sonst: anwenden.</li>
  * </ol>
  */
@@ -67,7 +68,8 @@ public final class DeltaApplier {
                 }
                 continue;
             }
-            if (!concurrent && !Json.same(r, op.from()) && !overwritable.test(op.path())) {
+            boolean nothingStored = stored == null || Json.isAbsent(op.path().get(stored));
+            if (!concurrent && !nothingStored && !Json.same(r, op.from()) && !overwritable.test(op.path())) {
                 lossy.add(op);
                 continue;
             }

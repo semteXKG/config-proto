@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * <pre>
  * config.conflict-policy=REJECT
  * config.history-limit=50
+ * config.schema-dir=schemas
  * config.versions.1.status=DEPRECATED
  * config.versions.1.deprecation=2026-06-01T00:00:00Z
  * config.versions.1.sunset=2027-06-30T00:00:00Z
@@ -21,6 +22,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record ConfigProperties(
         @DefaultValue("REJECT") ConflictPolicy conflictPolicy,
         @DefaultValue("50") int historyLimit,
+        @DefaultValue("schemas") String schemaDir,
         Map<Integer, VersionSettings> versions) {
 
     public ConfigProperties {

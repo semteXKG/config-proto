@@ -1,0 +1,3 @@
+# Ergänzt die application.yml der App: Tests laufen gegen das feste Beispiel-Schema aus SPEC.md, nicht gegen ./schemas.
+config:
+  schema-dir: src/test/resources/schemas

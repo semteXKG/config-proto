@@ -1,14 +1,8 @@
 package com.example.configproto.api;
 
-import com.example.configproto.engine.SchemaRegistry;
-import com.example.configproto.engine.SchemaVersion;
-import com.example.configproto.engine.VersionLifecycle;
 import com.example.configproto.engine.VersionPolicy;
 import com.example.configproto.engine.VersionStatus;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -33,13 +27,11 @@ public class ConfigController {
     public static final String MERGE_PATCH_JSON = "application/merge-patch+json";
 
     private final ConfigService service;
-    private final SchemaRegistry registry;
-    private final VersionLifecycle lifecycle;
+    private final SchemaCatalog schemas;
 
-    public ConfigController(ConfigService service, SchemaRegistry registry, VersionLifecycle lifecycle) {
+    public ConfigController(ConfigService service, SchemaCatalog schemas) {
         this.service = service;
-        this.registry = registry;
-        this.lifecycle = lifecycle;
+        this.schemas = schemas;
     }
 
     @GetMapping("/configs/{id}")
@@ -69,31 +61,9 @@ public class ConfigController {
         return respond(HttpStatus.OK, service.patch(id, patch, resolve(version), ifMatch), null);
     }
 
-    @GetMapping("/schemas")
-    public ArrayNode schemas() {
-        ArrayNode out = JsonNodeFactory.instance.arrayNode();
-        for (SchemaVersion v : registry.versions()) {
-            VersionPolicy policy = lifecycle.policy(v.number());
-            ObjectNode entry = out.addObject()
-                    .put("version", v.number())
-                    .put("status", policy.status().name())
-                    .put("major", v.major())
-                    .put("latest", v.number() == registry.latestVersion());
-            if (policy.deprecation() != null) {
-                entry.put("deprecation", policy.deprecation().toString());
-            }
-            if (policy.sunset() != null) {
-                entry.put("sunset", policy.sunset().toString());
-            }
-            ArrayNode fields = entry.putArray("fields");
-            v.fields().forEach(f -> fields.add(f.name()));
-        }
-        return out;
-    }
-
     private int resolve(String header) {
         if (header == null || header.isBlank()) {
-            return registry.latestVersion();
+            return schemas.current().registry().latestVersion();
         }
         try {
             return Integer.parseInt(header.trim());
@@ -116,7 +86,7 @@ public class ConfigController {
             headers.set("Config-Conflicts-Resolved", result.policy() + ": " + result.resolvedConflicts().stream()
                     .map(c -> c.path().toString()).collect(Collectors.joining(", ")));
         }
-        addLifecycleHeaders(headers, lifecycle.policy(result.version()));
+        addLifecycleHeaders(headers, schemas.current().lifecycle().policy(result.version()));
         return new ResponseEntity<>(result.body(), headers, status);
     }
 

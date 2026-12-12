@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "major": true,
+  "fields": [
+    { "name": "name", "type": "string", "required": true },
+    { "name": "host", "type": "string" },
+    { "name": "port", "type": "int" },
+    { "name": "mode", "type": { "enum": ["fast", "safe"] } }
+  ]
+}

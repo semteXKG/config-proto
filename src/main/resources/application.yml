@@ -1,6 +1,7 @@
 config:
   conflict-policy: REJECT     # REJECT | STORED_WINS | CLIENT_WINS
   history-limit: 50           # Revisionen pro Config, die für If-Match vorgehalten werden
+  schema-dir: schemas         # Ordner mit v1.json, v2.json, …; relativ zum Arbeitsverzeichnis
   versions:
     1:
       status: DEPRECATED      # SUPPORTED | DEPRECATED | READ_ONLY | GONE

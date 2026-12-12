@@ -2,7 +2,7 @@ package com.example.configproto.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.configproto.schema.example.ExampleSchema;
+import com.example.configproto.Fixtures;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
@@ -18,7 +18,7 @@ import net.jqwik.api.Provide;
 /** Property-Tests aus SPEC.md: Lens-Gesetz und No-op für unveränderte Writes. */
 class RoundTripPropertiesTest {
 
-    private static final SchemaRegistry REGISTRY = ExampleSchema.registry();
+    private static final SchemaRegistry REGISTRY = Fixtures.registry();
     private static final WritePipeline PIPELINE = new WritePipeline(REGISTRY);
 
     @Property(tries = 500)

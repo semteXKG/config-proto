@@ -65,7 +65,9 @@ public final class WritePipeline {
         ObjectNode upBase = registry.toLatest(base, k);
         ObjectNode upW = registry.toLatest(w, k);
         List<Op> delta = JsonDiff.diff(upBase, upW);
-        if (delta.isEmpty() && !create) {
+        // Ein leerer Diff in vN heißt nur dann „nichts geändert“, wenn auch der Client nichts geändert hat. Sonst ist die
+        // Änderung beim up verlorengegangen, und der Fidelity-Check unten muss sie melden.
+        if (delta.isEmpty() && !create && JsonDiff.diff(base, w).isEmpty()) {
             return new WriteResult(current, true, delta, List.of());
         }
 
@@ -92,8 +94,9 @@ public final class WritePipeline {
             throw new UnprocessableException(Kind.FIDELITY, fidelity);
         }
 
-        // Validierung in vN, Pfade nach vK zurückgemappt
-        List<Violation> invalid = Validator.validate(result, vn.fields()).stream()
+        // Validierung in vN, Pfade nach vK zurückgemappt. Ein Pflichtfeld mit Default gilt als vorhanden, auch wenn
+        // der Default nicht gespeichert wird.
+        List<Violation> invalid = Validator.validate(Normalizer.normalize(result, vn.fields()), vn.fields()).stream()
                 .map(v -> toClient(v, k, n))
                 .toList();
         if (!invalid.isEmpty()) {
@@ -112,7 +115,7 @@ public final class WritePipeline {
                 .toList();
     }
 
-    private static void materializeDefaults(ObjectNode result, SchemaVersion vn) {
+    static void materializeDefaults(ObjectNode result, SchemaVersion vn) {
         for (FieldDeclaration f : vn.fields()) {
             if (f.materializeDefault() && !result.has(f.name()) && f.defaultSpec() instanceof DefaultSpec.Static s) {
                 result.set(f.name(), s.value());

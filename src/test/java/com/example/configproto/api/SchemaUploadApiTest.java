@@ -1,0 +1,230 @@
+package com.example.configproto.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.example.configproto.Fixtures;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+/** POST /schemas: neue Version zur Laufzeit, mit Anheben der gespeicherten Configs. Jeder Test startet mit v1–v3. */
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class SchemaUploadApiTest {
+
+    private static final String V = ConfigController.VERSION_HEADER;
+    private static final String V4 = """
+            {"version":4,"fields":[
+              {"name":"region","type":"string","default":"eu"},
+              {"name":"profile","type":{"enum":["PERF","SAFE","ECO"]},"enumDownMapping":{"ECO":"SAFE"}}]}""";
+
+    @TempDir
+    static Path root;
+
+    private static Path dir;
+
+    @Autowired
+    private MockMvc mvc;
+
+    @DynamicPropertySource
+    static void schemaDir(DynamicPropertyRegistry registry) {
+        registry.add("config.schema-dir", () -> {
+            if (dir == null || Files.exists(dir.resolve("v4.json"))) {
+                dir = freshCopy();
+            }
+            return dir.toString();
+        });
+    }
+
+    private static Path freshCopy() {
+        try {
+            Path copy = Files.createTempDirectory(root, "schemas");
+            for (int v = 1; v <= 3; v++) {
+                Files.copy(Path.of("src/test/resources/schemas/v" + v + ".json"), copy.resolve("v" + v + ".json"));
+            }
+            return copy;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static Path file(int version) {
+        return dir.resolve("v" + version + ".json");
+    }
+
+    private ResultActions upload(String json) throws Exception {
+        return mvc.perform(post("/schemas").contentType(MediaType.APPLICATION_JSON).content(json));
+    }
+
+    private ResultActions patchConfig(String location, int version, String body) throws Exception {
+        return mvc.perform(patch(location).header(V, version)
+                .contentType(ConfigController.MERGE_PATCH_JSON).content(body));
+    }
+
+    private String create(int version, String body) throws Exception {
+        return mvc.perform(post("/configs").header(V, version).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getHeader("Location");
+    }
+
+    private String read(String location, int version) throws Exception {
+        return mvc.perform(get(location).header(V, version)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    @Test
+    void newVersionIsActiveImmediatelyAndStoredAsFile() throws Exception {
+        upload(V4).andExpect(status().isCreated()).andExpect(header().string("Location", "/schemas/4"));
+
+        mvc.perform(get("/schemas")).andExpect(jsonPath("$", hasSize(4)))
+                .andExpect(jsonPath("$[3].latest").value(true))
+                .andExpect(jsonPath("$[3].fields", hasItem("region")));
+        mvc.perform(get("/schemas/4")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.fields[0].default").value("eu"));
+        assertThat(file(4)).content().contains("\"region\"");
+    }
+
+    @Test
+    void storedConfigsMoveAlongAndOldClientsNoticeNothing() throws Exception {
+        String location = create(3, Fixtures.STORED);
+        patchConfig(location, 3, "{\"timeoutMs\":1}").andExpect(status().isOk());
+        String v1Before = read(location, 1);
+
+        upload(V4).andExpect(status().isCreated());
+
+        // ohne Header gilt jetzt v4
+        mvc.perform(get(location)).andExpect(header().string(V, "4")).andExpect(header().string("ETag", "\"2\""))
+                .andExpect(jsonPath("$.region").value("eu")).andExpect(jsonPath("$.profile").value("PERF"));
+        assertThat(read(location, 1)).isEqualTo(v1Before);
+
+        // ETags von vorher bleiben gültig, auch für ältere Revisionen
+        patchConfig(location, 4, "{\"profile\":\"ECO\"}").andExpect(status().isOk());
+        mvc.perform(patch(location).header(V, 1).header("If-Match", "\"1\"")
+                        .contentType(ConfigController.MERGE_PATCH_JSON).content("{\"port\":9090}"))
+                .andExpect(status().isOk());
+        mvc.perform(get(location)).andExpect(jsonPath("$.url").value("http://10.0.4.12:9090"))
+                .andExpect(jsonPath("$.profile").value("ECO")).andExpect(jsonPath("$.timeoutMs").value(1));
+    }
+
+    @Test
+    void releasedVersionsAreImmutable() throws Exception {
+        String before = Files.readString(file(3));
+        upload(V4.replace("\"version\":4", "\"version\":3")).andExpect(status().isConflict());
+        assertThat(file(3)).hasContent(before);
+        upload(V4.replace("\"version\":4", "\"version\":5")).andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    void invalidDefinitionsChangeNothing() throws Exception {
+        upload("{\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true}]}")
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error").value("schema-definition"))
+                .andExpect(jsonPath("$.errors", hasItem(containsString("creatableFromOlder"))));
+        upload("{kaputt").andExpect(status().isUnprocessableEntity());
+
+        mvc.perform(get("/schemas")).andExpect(jsonPath("$", hasSize(3)));
+        mvc.perform(get("/schemas/4")).andExpect(status().isNotFound());
+        assertThat(file(4)).doesNotExist();
+    }
+
+    @Test
+    void refusesAVersionThatWouldLoseStoredData() throws Exception {
+        String location = create(3, "{\"name\":\"x\",\"timeoutMs\":7}");
+
+        // timeoutMs ginge verloren, weil die Vorlage ohne profile keinen Wert ergibt
+        upload("""
+                {"version":4,"major":true,"fields":[{"name":"tuning","type":"string",
+                  "replaces":["profile","timeoutMs"],"derived":"{profile}/{timeoutMs}","down":"lossy",
+                  "downPattern":"(?<profile>[^/]*)/(?<timeoutMs>.*)"}]}""")
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value(containsString("timeoutMs")))
+                .andExpect(jsonPath("$.violations[0].path").value(containsString("cfg-1")));
+
+        mvc.perform(get(location)).andExpect(jsonPath("$.timeoutMs").value(7));
+        assertThat(file(4)).doesNotExist();
+    }
+
+    private static final String SECONDS = """
+            {"version":4,"major":true,
+             "fields":[{"name":"timeoutS","type":"int","default":5,"replaces":["timeoutMs"],"down":"lossy"}],
+             "migration":{"up":[{"scale":"timeoutMs","to":"timeoutS","divisor":1000}],
+                          "down":[{"scale":"timeoutS","to":"timeoutMs","factor":1000}]}}""";
+
+    @Test
+    void migrationStepsConvertStoredConfigs() throws Exception {
+        String location = create(3, Fixtures.STORED);
+        upload(SECONDS).andExpect(status().isCreated());
+
+        mvc.perform(get(location)).andExpect(jsonPath("$.timeoutS").value(30))
+                .andExpect(jsonPath("$.timeoutMs").doesNotExist());
+        patchConfig(location, 2, "{\"timeoutMs\":45000}").andExpect(status().isOk());
+        mvc.perform(get(location)).andExpect(jsonPath("$.timeoutS").value(45));
+        patchConfig(location, 2, "{\"timeoutMs\":45500}").andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value("timeoutMs"));
+
+        mvc.perform(get("/browser/schemas"))
+                .andExpect(jsonPath("$[3].fields[3].migrationUp[0]").value("timeoutS = timeoutMs ÷ 1000"))
+                .andExpect(jsonPath("$[3].fields[3].migrationDown[0]").value("timeoutMs = timeoutS × 1000"))
+                .andExpect(jsonPath("$[3].fields[3].ownMigration").value(false));
+    }
+
+    @Test
+    void refusesMigrationStepsThatWouldRoundStoredValues() throws Exception {
+        String location = create(3, "{\"name\":\"x\",\"timeoutMs\":1500}");
+
+        upload(SECONDS).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations[0].path").value(containsString("timeoutMs")))
+                .andExpect(jsonPath("$.violations[0].message").value(containsString("1500")));
+        mvc.perform(get(location)).andExpect(jsonPath("$.timeoutMs").value(1500));
+    }
+
+    @Test
+    void anOldRevisionThatCannotBeConvertedLeavesTheHistoryInsteadOfBlocking() throws Exception {
+        String location = create(3, "{\"name\":\"x\",\"timeoutMs\":2000}");
+        patchConfig(location, 3, "{\"timeoutMs\":1500}").andExpect(status().isOk());
+        patchConfig(location, 3, "{\"timeoutMs\":3000}").andExpect(status().isOk());
+
+        upload(SECONDS).andExpect(status().isCreated());
+
+        mvc.perform(get(location)).andExpect(header().string("ETag", "\"3\""))
+                .andExpect(jsonPath("$.timeoutS").value(3));
+        for (int gone = 1; gone <= 2; gone++) {
+            mvc.perform(patch(location).header(V, 4).header("If-Match", "\"" + gone + "\"")
+                            .contentType(ConfigController.MERGE_PATCH_JSON).content("{\"name\":\"y\"}"))
+                    .andExpect(status().isPreconditionFailed());
+        }
+    }
+
+    @Test
+    void newRequiredFieldWithDefaultDoesNotBlockOldClients() throws Exception {
+        String location = create(1, "{\"name\":\"x\",\"host\":\"h\"}");
+        upload("{\"version\":4,\"fields\":[{\"name\":\"zone\",\"type\":\"string\",\"required\":true,\"default\":\"eu\"}]}")
+                .andExpect(status().isCreated());
+
+        mvc.perform(put(location).header(V, 1).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"y\"}")).andExpect(status().isOk());
+        mvc.perform(get(location)).andExpect(jsonPath("$.zone").value("eu"));
+    }
+}

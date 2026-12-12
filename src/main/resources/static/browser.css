@@ -76,6 +76,7 @@ table { width: 100%; border-collapse: collapse; }
 th, td { min-width: 14rem; padding: 0.625rem 0.875rem; text-align: left; vertical-align: top; }
 th { border-bottom: 1px solid var(--line); font-weight: 600; }
 th small { display: block; color: var(--muted); font-weight: 400; }
+main a { color: var(--accent); }
 td { border-bottom: 1px solid var(--line); }
 th + th, td + td { border-left: 1px solid var(--line); }
 tr:last-child td { border-bottom: 0; }
@@ -83,7 +84,7 @@ tr.changed td { background: var(--changed); }
 .field + .field { margin-top: 0.5rem; }
 .field b { font-weight: 600; }
 .field .value { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
-.note { display: block; color: var(--muted); font-size: 0.8125rem; }
+.note { display: block; color: var(--muted); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .note.warn { color: var(--warn); }
 
 /* Verlauf */

@@ -3,6 +3,7 @@ package com.example.configproto.engine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -109,8 +110,23 @@ public final class SchemaRegistry {
     /** Ob das Feld beim Schritt in diese Version eigenen Code braucht, statt aus der Deklaration abgeleitet zu sein. */
     public boolean needsOwnMigration(String field, int version) {
         SchemaVersion before = versions.get(version - 1);
-        return before != null && version(version).field(field)
+        SchemaVersion current = version(version);
+        return before != null && current.field(field)
+                .filter(f -> !DeclaredMigration.hasSteps(f, before, current))
                 .flatMap(f -> DeclaredMigration.reasonForOwnCode(f, before)).isPresent();
+    }
+
+    /** Beschreibung der {@link MigrationSteps}, die das Feld beim Schritt in diese Version umrechnen. */
+    public MigrationSteps stepsFor(String field, int version) {
+        SchemaVersion before = versions.get(version - 1);
+        SchemaVersion current = version(version);
+        if (before == null || !current.has(field)) {
+            return MigrationSteps.NONE;
+        }
+        List<String> old = DeclaredMigration.predecessors(current.field(field).orElseThrow(), before);
+        return new MigrationSteps(
+                current.migration().up().stream().filter(s -> s.targets().contains(field)).toList(),
+                current.migration().down().stream().filter(s -> !Collections.disjoint(s.targets(), old)).toList());
     }
 
     private boolean isStable(String name, int inVersion, int k) {
@@ -118,7 +134,7 @@ public final class SchemaRegistry {
             return true;
         }
         FieldDeclaration f = versions.get(inVersion).field(name).orElseThrow();
-        return DeclaredMigration.losslessCarriers(f, versions.get(inVersion - 1))
+        return DeclaredMigration.losslessCarriers(f, versions.get(inVersion - 1), versions.get(inVersion))
                 .map(carriers -> carriers.stream().allMatch(c -> isStable(c, inVersion - 1, k)))
                 .orElse(false);
     }
@@ -148,7 +164,8 @@ public final class SchemaRegistry {
                 return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
             }
             SchemaVersion before = versions.get(v - 1);
-            if (DeclaredMigration.reasonForOwnCode(f, before).isPresent()) {
+            if (DeclaredMigration.hasSteps(f, before, versions.get(v))
+                    || DeclaredMigration.reasonForOwnCode(f, before).isPresent()) {
                 return Overwrite.WOULD_LOSE_HIDDEN_PARTS;
             }
             String oldName = before.has(f.name()) || f.replaces().isEmpty() ? f.name() : f.replaces().get(0);

@@ -7,8 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.example.configproto.Fixtures;
 import com.example.configproto.engine.DownSpec.DownKind;
-import com.example.configproto.schema.example.ExampleSchema;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -39,7 +39,7 @@ class SchemaChecksTest {
 
     @Test
     void exampleSchemaPassesAllChecks() {
-        assertThatCode(ExampleSchema::registry).doesNotThrowAnyException();
+        assertThatCode(Fixtures::registry).doesNotThrowAnyException();
     }
 
     @Test

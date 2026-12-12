@@ -1,0 +1,196 @@
+package com.example.configproto.engine;
+
+import com.example.configproto.engine.FieldType.ArrayType;
+import com.example.configproto.engine.FieldType.EnumType;
+import com.example.configproto.engine.FieldType.IntType;
+import com.example.configproto.engine.FieldType.ObjectType;
+import com.example.configproto.engine.FieldType.StringType;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/**
+ * Umrechnungen beim Schritt in eine Version, die sich nicht aus einer einzelnen Felddeklaration ergeben: aufteilen,
+ * Typ ändern, umrechnen. Bewusst nur wenige feste Schritte statt Code, damit sie rein sind und sich prüfen lassen.
+ *
+ * <p>Alle Schritte einer Richtung lesen das unveränderte Ausgangsdokument; ihre Reihenfolge spielt keine Rolle. Das
+ * Ergebnis wird in den Typ des Zielfelds umgewandelt. Geht das nicht, bleibt das Ziel leer. Beim Schreiben macht der
+ * Fidelity-Check daraus einen Fehler (422), beim Hochladen eines Schemas {@link SchemaUpgrade}.
+ *
+ * @param up   von der vorigen Version in diese
+ * @param down zurück
+ */
+public record MigrationSteps(List<Step> up, List<Step> down) {
+
+    public static final MigrationSteps NONE = new MigrationSteps(List.of(), List.of());
+
+    public MigrationSteps {
+        up = List.copyOf(up);
+        down = List.copyOf(down);
+    }
+
+    public sealed interface Step {
+
+        Set<String> sources();
+
+        Set<String> targets();
+
+        /** Schreibt, was sich aus {@code source} ergibt, nach {@code out}. Verändert {@code source} nicht. */
+        void run(ObjectNode source, SchemaVersion to, ObjectNode out);
+
+        /** Beschreibung für Menschen. */
+        String describe();
+    }
+
+    /** Setzt ein Feld aus einer Vorlage. */
+    public record Assign(String target, Template template) implements Step {
+
+        @Override
+        public Set<String> sources() {
+            return Set.copyOf(template.sources());
+        }
+
+        @Override
+        public Set<String> targets() {
+            return Set.of(target);
+        }
+
+        @Override
+        public void run(ObjectNode source, SchemaVersion to, ObjectNode out) {
+            template.render(source).ifPresent(text -> put(out, target, text, to));
+        }
+
+        @Override
+        public String describe() {
+            return target + " aus " + template.text();
+        }
+    }
+
+    /** Zerlegt den ganzen Wert eines Felds: jede benannte Gruppe füllt das gleichnamige Feld. */
+    public record Split(String source, String pattern) implements Step {
+
+        /** @throws IllegalArgumentException wenn das Muster ungültig ist oder keine benannte Gruppe hat */
+        public Split {
+            if (Pattern.compile(pattern).namedGroups().isEmpty()) {
+                throw new IllegalArgumentException("braucht mindestens eine benannte Gruppe (?<feld>…)");
+            }
+        }
+
+        @Override
+        public Set<String> sources() {
+            return Set.of(source);
+        }
+
+        @Override
+        public Set<String> targets() {
+            return Set.copyOf(Pattern.compile(pattern).namedGroups().keySet());
+        }
+
+        @Override
+        public void run(ObjectNode doc, SchemaVersion to, ObjectNode out) {
+            JsonNode value = doc.get(source);
+            if (isAbsent(value)) {
+                return;
+            }
+            Matcher m = Pattern.compile(pattern).matcher(value.asText());
+            if (!m.matches()) {
+                return;
+            }
+            for (String target : targets()) {
+                String text = m.group(target);
+                if (text != null) {
+                    put(out, target, text, to);
+                }
+            }
+        }
+
+        @Override
+        public String describe() {
+            return source + " zerlegt mit " + pattern;
+        }
+    }
+
+    /** Rechnet eine Ganzzahl um: {@code source * factor / divisor}, kaufmännisch gerundet. */
+    public record Scale(String source, String target, int factor, int divisor) implements Step {
+
+        public Scale {
+            if (factor < 1 || divisor < 1) {
+                throw new IllegalArgumentException("factor und divisor müssen mindestens 1 sein");
+            }
+        }
+
+        public boolean mayRound() {
+            return factor % divisor != 0;
+        }
+
+        @Override
+        public Set<String> sources() {
+            return Set.of(source);
+        }
+
+        @Override
+        public Set<String> targets() {
+            return Set.of(target);
+        }
+
+        @Override
+        public void run(ObjectNode doc, SchemaVersion to, ObjectNode out) {
+            JsonNode value = doc.get(source);
+            if (isAbsent(value) || !value.isIntegralNumber()) {
+                return;
+            }
+            BigDecimal scaled = value.decimalValue().multiply(BigDecimal.valueOf(factor))
+                    .divide(BigDecimal.valueOf(divisor), 0, RoundingMode.HALF_UP);
+            put(out, target, scaled.toPlainString(), to); // zu groß für int: bleibt leer
+        }
+
+        @Override
+        public String describe() {
+            return target + " = " + source + (factor == 1 ? "" : " × " + factor) + (divisor == 1 ? "" : " ÷ " + divisor);
+        }
+    }
+
+    static ObjectNode run(List<Step> steps, ObjectNode source, SchemaVersion to) {
+        ObjectNode out = Json.object();
+        steps.forEach(step -> step.run(source, to, out));
+        return out;
+    }
+
+    static Set<String> targets(List<Step> steps) {
+        return steps.stream().flatMap(s -> s.targets().stream()).collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private static void put(ObjectNode out, String target, String text, SchemaVersion to) {
+        to.field(target).flatMap(f -> fromText(text, f.type())).ifPresent(value -> out.set(target, value));
+    }
+
+    private static Optional<JsonNode> fromText(String text, FieldType type) {
+        return switch (type) {
+            case StringType s -> Optional.of(TextNode.valueOf(text));
+            case EnumType e -> e.values().contains(text) ? Optional.of(TextNode.valueOf(text)) : Optional.empty();
+            case IntType i -> {
+                try {
+                    yield Optional.of(IntNode.valueOf(Integer.parseInt(text)));
+                } catch (NumberFormatException notAnInt) {
+                    yield Optional.empty();
+                }
+            }
+            case ObjectType o -> throw new IllegalStateException("von SchemaChecks ausgeschlossen");
+            case ArrayType a -> throw new IllegalStateException("von SchemaChecks ausgeschlossen");
+        };
+    }
+
+    private static boolean isAbsent(JsonNode value) {
+        return value == null || value.isNull();
+    }
+}

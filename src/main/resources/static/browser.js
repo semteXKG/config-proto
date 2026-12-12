@@ -2,7 +2,7 @@
 
 /*
  * Datenbrowser. Liest über /browser/…, schreibt über die normale Client-API /configs.
- * Routen: #/schemas, #/new, #/configs/<id> (folgt der neuesten Revision), #/configs/<id>/<revision>
+ * Routen: #/schemas, #/schemas/new, #/new, #/configs/<id> (folgt der neuesten Revision), #/configs/<id>/<revision>
  *
  * Werte kommen aus fremden Dokumenten und landen deshalb nur als Text im DOM, nie als HTML.
  */
@@ -14,7 +14,7 @@ const main = document.getElementById('main');
 let schemas = [];
 let rows = [];
 let configs = [];
-let page = null; // { nodes, refresh() } der aktuellen Seite
+let page = null; // { nodes, refresh(), dirty() } der aktuellen Seite; dirty: es gibt ungespeicherte Eingaben
 
 function h(tag, props, ...children) {
     const el = document.createElement(tag);
@@ -78,12 +78,13 @@ function sample(type, name) {
 }
 
 /** Versionen als Spalten, verwandte Felder als Zeilen. cell(field, schema) liefert den Inhalt je Feld. */
-function matrix(cell, changedFields = new Set()) {
+function matrix(cell, { changedFields = new Set(), definitionLinks = false } = {}) {
     return h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Versionen im Vergleich' },
         h('table', {},
             h('thead', {}, h('tr', {}, schemas.map(s => h('th', { scope: 'col' }, `v${s.version}`,
                 h('small', {}, [s.status, s.major && 'Major', s.latest && 'neueste, wird gespeichert']
-                    .filter(Boolean).join(' · ')))))),
+                    .filter(Boolean).join(' · ')),
+                definitionLinks && h('small', {}, h('a', { href: `/schemas/${s.version}` }, 'JSON')))))),
             h('tbody', {}, rows.map(row => h('tr', { class: [...row.names].some(n => changedFields.has(n)) && 'changed' },
                 schemas.map(s => h('td', {}, row.versions[s.version]
                     ? row.versions[s.version].map(f => h('div', { class: 'field' }, cell(f, s)))
@@ -104,10 +105,19 @@ function schemaCell(field, schema) {
     if (isNew) {
         if (field.replaces.length) out.push(note(`Ersetzt ${field.replaces.join(', ')}`));
         if (field.derived) out.push(note(`Berechnet: ${field.derived}`));
-        if (field.down === 'LOSSY') out.push(note(`Für ältere Versionen mit Verlust: ${field.downRule}`, true));
+        if (field.downPattern) out.push(note(`Zerlegt mit: ${field.downPattern}`));
+    }
+    const steps = [...field.migrationUp, ...field.migrationDown];
+    if (field.down === 'LOSSY' && (isNew || steps.length)) {
+        out.push(note(['Für ältere Versionen mit Verlust', field.downRule].filter(Boolean).join(': '), true));
+    }
+    if (steps.length) {
+        out.push(note(`Umrechnung hierher: ${field.migrationUp.join('; ')}`),
+            field.migrationDown.length ? note(`Umrechnung zurück: ${field.migrationDown.join('; ')}`) : null);
     }
     const mapping = (title, map) => map && note(`${title}: ${Object.entries(map).map(([a, b]) => `${a} → ${b}`).join(', ')}`);
     out.push(mapping('Für ältere Versionen', field.enumDownMapping), mapping('Aus älteren Versionen', field.enumUpMapping));
+    if (steps.length) return out;
     if (field.ownMigration) out.push(note('Migration: eigener Code'));
     else if (isNew) out.push(note('Migration: aus der Deklaration abgeleitet'));
     return out;
@@ -118,9 +128,39 @@ function showSchemas() {
         nodes: [
             h('h1', {}, 'Schemas'),
             h('p', { class: 'muted' }, 'Jede Zeile zeigt, was aus einem Feld über die Versionen geworden ist.'),
-            matrix(schemaCell),
+            matrix(schemaCell, { definitionLinks: true }),
         ],
         refresh() {},
+        dirty: () => false,
+    };
+}
+
+function showNewSchema() {
+    const version = schemas.at(-1).version + 1;
+    const initial = JSON.stringify({
+        version,
+        fields: [{ name: 'neuesFeld', type: 'string', default: 'Wert' }],
+    }, null, 2);
+    const form = editor([], h('div', {},
+        h('p', { class: 'muted' }, 'Nur nennen, was sich ändert. Alle anderen Felder bleiben, wie sie sind.'),
+        h('p', { class: 'muted' }, `Gespeicherte Configs werden sofort auf v${version} gehoben. Die Version landet als `
+            + `v${version}.json im Schema-Ordner und lässt sich danach nicht mehr ändern.`)),
+        `Version ${version} anlegen`, async text => {
+            const answer = await request('/schemas', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text,
+            });
+            if (answer.response.ok) {
+                await loadSchemas();
+                form.body.value = initial;
+                location.hash = '#/schemas';
+            }
+            return answer;
+        });
+    form.body.value = initial;
+    return {
+        nodes: [h('h1', {}, 'Neue Schema-Version'), form.element],
+        refresh() {},
+        dirty: () => form.body.value !== initial,
     };
 }
 
@@ -135,6 +175,7 @@ function valueCell(revision) {
     const views = Object.fromEntries(revision.views.map(v => [v.version, v]));
     return (field, schema) => {
         const view = views[schema.version];
+        if (!view) return h('span', { class: 'note' }, 'wird geladen'); // Version kam nach dem Laden der Config dazu
         const value = view.document[field.name];
         return [
             h('b', {}, field.name),
@@ -182,7 +223,7 @@ async function showConfig(id, number) {
             historyList(id, detail.revisions, selected),
             h('h2', {}, number ? `Revision ${number}, wie jede Version sie sieht` : 'Aktueller Stand, wie jede Version ihn sieht'),
             selected
-                ? matrix(valueCell(selected), new Set((selected.changes || []).map(c => c.path.split(/[.[]/)[0])))
+                ? matrix(valueCell(selected), { changedFields: new Set((selected.changes || []).map(c => c.path.split(/[.[]/)[0])) })
                 : h('p', {}, `Revision ${number} ist nicht mehr in der Historie. `, h('a', { href: `#/configs/${id}` }, 'Zur aktuellen')),
             selected?.changes?.length ? h('p', { class: 'note' }, `Hervorgehoben: in Revision ${selected.number} geändert.`) : null);
         overview.querySelector('.history').scrollTop = scrolled;
@@ -192,6 +233,7 @@ async function showConfig(id, number) {
     render();
     return {
         nodes: [title, overview, h('h2', {}, 'Ändern'), form.element],
+        dirty: form.dirty,
         async refresh() {
             const current = configs.find(c => c.id === id);
             if (current && current.revision === detail.revisions[0].number) return;
@@ -215,7 +257,11 @@ async function send(method, url, version, body, ifMatch) {
         'Content-Type': method === 'PATCH' ? 'application/merge-patch+json' : 'application/json',
     };
     if (ifMatch) headers['If-Match'] = `"${ifMatch}"`;
-    const response = await fetch(url, { method, headers, body });
+    return request(url, { method, headers, body });
+}
+
+async function request(url, options) {
+    const response = await fetch(url, options);
     const text = await response.text();
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { /* kein JSON: nur der Status zählt */ }
@@ -231,6 +277,7 @@ function resultMessage({ response, json }) {
             resolved && h('span', { class: 'note warn' }, `Konflikt aufgelöst mit ${resolved}`)];
     }
     const details = [
+        ...(json?.errors || []),
         ...(json?.violations || []).map(v => `${v.path || 'Dokument'}: ${v.message}`),
         ...(json?.conflicts || []).map(c => `${c.path}: gespeichert ist ${JSON.stringify(c.stored)}, `
             + `erwartet war ${JSON.stringify(c.from)}, gewollt ${JSON.stringify(c.to)}`),
@@ -313,7 +360,7 @@ function writeForm(id, revisions, onSaved) {
         control.addEventListener('change', () => { fill(); form.result.replaceChildren(); });
     }
     refresh();
-    return { element: form.element, refresh };
+    return { element: form.element, refresh, dirty: () => form.body.value !== prefilled };
 }
 
 function showNew() {
@@ -328,15 +375,21 @@ function showNew() {
             }
             return answer;
         });
+    let prefilled = '';
     const fill = () => {
         const schema = schemas.find(s => String(s.version) === version.value);
-        form.body.value = JSON.stringify(
+        prefilled = JSON.stringify(
             Object.fromEntries(schema.fields.map(f => [f.name, sample(f.type, f.name)])), null, 2);
+        form.body.value = prefilled;
         form.result.replaceChildren();
     };
     version.addEventListener('change', fill);
     fill();
-    return { nodes: [h('h1', {}, 'Neue Config'), form.element], refresh() {} };
+    return {
+        nodes: [h('h1', {}, 'Neue Config'), form.element],
+        refresh() {},
+        dirty: () => form.body.value !== prefilled,
+    };
 }
 
 // ---------- Navigation ----------
@@ -352,12 +405,22 @@ function renderNav() {
     const focused = nav.contains(document.activeElement) && document.activeElement.getAttribute('href');
     nav.replaceChildren(
         h('strong', {}, 'Datenbrowser'),
-        link('#/schemas', area === 'schemas', h('span', {}, 'Schemas')),
+        link('#/schemas', area === 'schemas' && id !== 'new', h('span', {}, 'Schemas')),
+        link('#/schemas/new', area === 'schemas' && id === 'new', h('span', {}, 'Neue Schema-Version')),
         h('span', { class: 'label' }, configs.length ? 'Configs' : 'Noch keine Configs'),
         ...configs.map(c => link(`#/configs/${c.id}`, area === 'configs' && id === c.id,
             h('span', { title: c.id }, c.name || c.id), h('span', { class: 'rev' }, `Rev. ${c.revision}`))),
         link('#/new', area === 'new', h('span', {}, 'Neue Config')));
     if (focused) nav.querySelector(`a[href="${CSS.escape(focused)}"]`)?.focus();
+}
+
+/** Lädt die Schemas und meldet, ob sie sich geändert haben. */
+async function loadSchemas() {
+    const next = await getJson('/browser/schemas');
+    if (JSON.stringify(next) === JSON.stringify(schemas)) return false;
+    schemas = next;
+    rows = buildRows();
+    return true;
 }
 
 async function loadConfigs() {
@@ -374,7 +437,9 @@ async function navigate() {
     const { area, id, revision } = route();
     renderNav();
     try {
-        const next = area === 'configs' && id ? await showConfig(id, revision) : area === 'new' ? showNew() : showSchemas();
+        const next = area === 'configs' && id ? await showConfig(id, revision)
+            : area === 'new' ? showNew()
+            : id === 'new' ? showNewSchema() : showSchemas();
         if (ticket !== navigation) return; // inzwischen wurde eine andere Seite geöffnet
         page = next;
         main.replaceChildren(...next.nodes);
@@ -397,19 +462,27 @@ function offline(isOffline) {
     }
 }
 
+let schemasChanged = false;
+
 async function poll() {
     try {
         if (document.getElementById('offline')) {
             // Nach einem Neustart können Schemas und Daten andere sein.
-            schemas = await getJson('/browser/schemas');
-            rows = buildRows();
+            await loadSchemas();
             offline(false);
             await loadConfigs();
             await navigate();
             return;
         }
+        schemasChanged = await loadSchemas() || schemasChanged;
         await loadConfigs();
-        await page?.refresh();
+        if (schemasChanged && !page?.dirty()) {
+            // Neu aufbauen, damit die neue Version überall auftaucht; eigene Eingaben gehen aber vor.
+            schemasChanged = false;
+            await navigate();
+        } else {
+            await page?.refresh();
+        }
     } catch (e) {
         if (e.status === 404) await navigate();
         else offline(true);
@@ -418,8 +491,7 @@ async function poll() {
 
 async function start() {
     try {
-        schemas = await getJson('/browser/schemas');
-        rows = buildRows();
+        await loadSchemas();
         await loadConfigs();
     } catch (e) {
         main.replaceChildren(h('h1', {}, 'Laden fehlgeschlagen'), h('p', {}, e.message));

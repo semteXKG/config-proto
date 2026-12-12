@@ -14,10 +14,11 @@ Voraussetzung: JDK 21, erreichbar über `JAVA_HOME`. Gradle selbst lädt der Wra
 
 | Paket | Inhalt |
 |---|---|
-| `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `FieldDeclaration`, `DeclaredMigration` (leitet Migrationen ab), `Migration` (eigener Code), `EnumMapping`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
-| `schema/example/` | Beispiel-Schema v1–v3 aus SPEC.md |
+| `engine/` | Spring-freie Kern-Engine: `SchemaRegistry` (+ Startprüfungen in `SchemaChecks`), `FieldDeclaration`, `DeclaredMigration` (leitet Migrationen ab), `Template` (Vorlagen), `Migration` (eigener Code), `MigrationSteps` (Block `migration`), `SchemaUpgrade`, `EnumMapping`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `Validator`, `FidelityCheck`, `WritePipeline`, `MergePatch`, `VersionLifecycle` |
+| `schema/` | JSON-Format der Schemas (`SchemaJson`) und der Ordner dazu (`SchemaDirectory`), ohne Spring |
+| [`schemas/`](schemas) (Projektordner) | die Schemas, mit denen die App startet: v1–v3 aus SPEC.md. Die Tests nutzen eine eigene Kopie in `src/test/resources/schemas` |
 | `store/` | In-Memory-Store mit begrenzter Revisionshistorie (ETag = Revisionsnummer) |
-| `api/` | Controller, `ConfigService`, Fehler-Mapping, `config.*`-Properties, `BrowserController` |
+| `api/` | Controller, `ConfigService`, `SchemaCatalog` (gültige Schemas), Fehler-Mapping, `config.*`-Properties, `BrowserController` |
 | `resources/static/` | Datenbrowser (HTML, CSS, JavaScript ohne Build-Schritt) |
 
 ## Datenbrowser
@@ -28,6 +29,7 @@ Läuft mit der App unter <http://localhost:8080/> und aktualisiert sich selbst:
   (`host` + `port` → `url`) mit Typ, Default, Mapping und Art der Migration.
 - **Configs:** Verlauf mit den Änderungen jeder Revision und der Version, über die geschrieben wurde. Darunter der
   Stand, wie ihn jede Version sieht, mit Markierung für Defaults und unvollständig sichtbare Werte.
+- **Neue Schema-Version:** legt eine Version über `POST /schemas` an.
 - **Ändern / Neue Config:** schreibt über die normale API als Client einer beliebigen Version, auch mit If-Match auf
   eine alte Revision. Konflikte (409) und Ablehnungen (422) werden im Klartext angezeigt.
 
@@ -68,34 +70,129 @@ Fehlt `labels` ganz, bleibt die Liste unverändert.
    Löschen stehen (sonst würde es beim PUT-Pfad als „weggelassen = unverändert“ verschluckt).
 7. **Versionen:** unbekannt und älter als das Fenster → 410, neuer als die neueste → 400.
    `STORED_WINS`/`CLIENT_WINS` melden aufgelöste Konflikte im Header `Config-Conflicts-Resolved`.
-8. **Einfache Migrationen werden aus den Deklarationen abgeleitet** (siehe nächster Abschnitt). Lässt ein
+8. **Migrationen werden aus den Deklarationen abgeleitet** (siehe nächster Abschnitt). Lässt ein
    Schritt ein Feld zurück, das die Zielversion nicht kennt, bricht er mit einem Fehler ab.
+9. **Schemas als JSON statt Java.** SPEC.md nennt Schema-Dateien „nicht im Prototyp“; inzwischen kommen sie aus
+   Dateien und über `POST /schemas`. Die Beispiel-Schemas dort sind unverändert die aus SPEC.md.
 
 ## Schema ändern
 
-Neue Felder deklarieren, in eine neue `SchemaVersion` aufnehmen, fertig – solange die Deklaration reicht:
+Jede Version ist eine Datei `schemas/v<N>.json` (Ordner einstellbar über `config.schema-dir`). Sie nennt **nur, was sich
+gegenüber der vorigen Version ändert**; alles andere bleibt. Eine neue Version kommt auf zwei Wegen dazu:
 
-| Deklaration | Abgeleitete Migration |
+- **Datei** `v4.json` in den Ordner legen und die App neu starten. Ungültige Schemas verhindern den Start.
+- **`POST /schemas`** mit demselben JSON, gilt sofort ohne Neustart:
+
+```
+curl -X POST http://localhost:8080/schemas -H "Content-Type: application/json" --data-binary @v4.json
+```
+
+```json
+{
+  "version": 4,
+  "fields": [
+    { "name": "region", "type": "string", "default": "eu" },
+    { "name": "profile", "type": { "enum": ["PERF", "SAFE", "ECO"] }, "enumDownMapping": { "ECO": "SAFE" } }
+  ]
+}
+```
+
+Das ergänzt `region` und erweitert das vorhandene Enum `profile`. Bei einem vorhandenen Feld bleiben nicht genannte
+Eigenschaften erhalten, `null` entfernt eine. Die Definitionen liefert `GET /schemas/{version}`.
+
+**Version:** `version`, `fields`, `removes` (Namen ersatzlos entfallender Felder, nur mit `major`), `migration` (siehe
+unten), `major` (Standard: `false`). Unbekannte Eigenschaften sind Fehler, damit Tippfehler auffallen.
+
+**Feld:**
+
+| Eigenschaft | Bedeutung |
 |---|---|
-| `down: DROP` | `down` entfernt das Feld, `up` lässt es weg (der Default greift beim Lesen) |
-| `replaces("alt")`, gleicher Typ, `down: MAP` | Umbenennung in beide Richtungen |
-| `replaces("alt")` + `enumDownMapping` | Umbenennung und Werte-Mapping in beide Richtungen |
-| Enum-Feld mit neuen Werten + `enumDownMapping` | neue Werte werden beim `down` abgebildet |
-| Feld entfällt ohne `replaces` (nur Major) | `up` entfernt das Feld |
+| `name`, `type` | Typ: `"string"`, `"int"`, `{"enum": ["a", "b"]}`, `{"object": [Felder]}`, `{"array": Typ}`; Felder in Objekten kennen nur `name`, `type`, `required`, `default` |
+| `required` | Pflichtfeld. Ein neues braucht `default`, `derived` oder `"creatableFromOlder": false` |
+| `default` | fester Wert, wenn nichts gesetzt ist; gespeichert wird er nur mit `"materializeDefault": true` |
+| `derived` | Vorlage aus Feldern der vorigen Version, wenn nichts gesetzt ist: `"http://{host}[:{port}]"`. `[…]` entfällt, wenn darin ein Wert fehlt, `\\` hebt Sonderzeichen auf |
+| `replaces` | Felder der vorigen Version, an deren Stelle dieses tritt |
+| `down` | was ältere Versionen sehen: `drop` nichts (Standard), `map` den Wert im ersetzten Feld, `lossy` dasselbe mit Verlust (nur mit `major`) |
+| `downPattern` | Gegenstück zu `derived`: regulärer Ausdruck für den ganzen Wert mit einer benannten Gruppe je ersetztem Feld, siehe `url` in [v3.json](schemas/v3.json) |
+| `downRule` | Erklärung für Menschen, erscheint im Datenbrowser |
+| `enumDownMapping` | neuer Enum-Wert → Wert, den ältere Versionen sehen |
+| `enumUpMapping` | alter → neuer Enum-Wert, nur nötig, wo `enumDownMapping` nicht eindeutig umkehrbar ist |
+| `creatableFromOlder` | `false`: neue Configs gehen nur ab dieser Version (Standard: `true`) |
+| `enumOverwritableFromOlder` | `false`: schützt neue Enum-Werte vor alten Clients, siehe unten (Standard: `true`) |
 
-Ist `enumDownMapping` nicht eindeutig umkehrbar (zwei neue Werte → ein alter), legt `enumUpMapping` fest,
-welcher neue Wert beim `up` gilt.
+**Umrechnen: `migration`.** Was sich nicht an einem einzelnen Feld ausdrücken lässt, kommt in diesen Block der Version,
+immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down` zurück:
+
+```json
+{
+  "version": 4,
+  "major": true,
+  "fields": [
+    { "name": "firstName", "type": "string", "replaces": ["name"], "down": "map" },
+    { "name": "lastName", "type": "string", "replaces": ["name"], "down": "map" },
+    { "name": "timeoutS", "type": "int", "default": 5, "replaces": ["timeoutMs"], "down": "lossy" }
+  ],
+  "migration": {
+    "up": [
+      { "split": "name", "pattern": "(?<firstName>\\S+)(?: (?<lastName>.+))?" },
+      { "scale": "timeoutMs", "to": "timeoutS", "divisor": 1000 }
+    ],
+    "down": [
+      { "set": "name", "template": "{firstName}[ {lastName}]" },
+      { "scale": "timeoutS", "to": "timeoutMs", "factor": 1000 }
+    ]
+  }
+}
+```
+
+| Schritt | Wirkung |
+|---|---|
+| `set`, `template` | setzt ein Feld aus einer Vorlage wie bei `derived` |
+| `split`, `pattern` | zerlegt den ganzen Wert; jede benannte Gruppe füllt das gleichnamige Feld |
+| `scale`, `to`, `factor`, `divisor` | Ganzzahl mal `factor` durch `divisor` (je Standard 1), kaufmännisch gerundet |
+
+- **Typ ändern:** Ergebnisse werden in den Typ des Zielfelds umgewandelt. `port` von Zahl auf Text ist also
+  `{ "set": "port", "template": "{port}" }` in beiden Richtungen, mit `"type": "string", "down": "map"` am Feld.
+- **Gleicher Name, andere Einheit** geht ebenso: Feld mit `down` nennen und in beiden Richtungen umrechnen.
+- Alle Schritte lesen das Dokument, wie es vorher war; die Reihenfolge ist egal.
+- Rundet ein Schritt in `down`, muss das Feld `"down": "lossy"` haben.
+- **Was sich nicht umrechnen lässt, geht nicht still verloren:** Beim Hochladen wird die Version abgelehnt, beim Schreiben
+  über eine alte Version gibt es 422, beim Lesen fehlt der Wert.
+- Ein `default` wird nicht umgerechnet; am neuen Feld in der neuen Einheit angeben.
+
+**Was beim Hochladen passiert.** Gespeichert wird immer in der neuesten Version, also werden alle Configs samt Historie
+sofort angehoben. Revisionsnummern und ETags bleiben gültig. Nur alte Revisionen, die sich nicht verlustfrei umwandeln
+lassen, fallen samt ihren Vorgängern aus der Historie (Warnung im Log, If-Match darauf ergibt 412). Clients ohne `Config-Schema-Version` bekommen ab dann die neue
+Version. Danach liegt die Definition als Datei im Schema-Ordner.
+
+| Antwort | Grund |
+|---|---|
+| 201 | übernommen, `Location: /schemas/4` |
+| 409 | Version gibt es schon; veröffentlichte Versionen sind unveränderlich |
+| 422 | Definition ungültig (`errors`), oder gespeicherte Werte gingen verloren bzw. wären ungültig (`violations`, mit Config). Es ändert sich nichts |
+
+Der Endpunkt hat wie der ganze Prototyp keinen Zugriffsschutz. Wer ihn erreicht, kann das Schema für alle ändern und
+mit einem ungünstigen `pattern` die App ausbremsen.
+
+**Alte Dateien nicht löschen:** Jede Version baut auf der vorigen auf. Abgeschaltet wird eine Version über ihren Status
+(`GONE`).
+
+**Grenzen des JSON-Formats.** Änderungen innerhalb von Objekten und Listen (etwa ein neues Feld in `labels`), Bedingungen
+und Rechnungen über `scale` hinaus gehen damit nicht. Dafür gibt es weiterhin die Java-Schnittstelle `Migration`: als
+Spring-Bean für den betroffenen Schritt registrieren und die Version als Datei ausliefern. Fehlt sie, wird die Version
+abgelehnt.
+
+**Abgeleitete Felder und alte Clients.** Bleiben die Quellfelder bestehen (`title` aus `name`), zieht der abgeleitete Wert
+mit, wenn ein alter Client die Quelle ändert. Hat jemand ihn selbst gesetzt, wird die Änderung des alten Clients mit
+422 abgelehnt, statt den eigenen Wert zu überschreiben.
 
 **Neue Enum-Werte und alte Clients.** Kommt in v2 `c` dazu und v1 sieht dafür `b`, gilt für v1-Clients:
 
 - `b` zurückschicken heißt „nicht geändert“, `c` bleibt gespeichert.
 - Einen anderen Wert (oder `null`) schicken ersetzt `c`. Soll das nicht gehen, am Feld
-  `.enumOverwritableFromOlder(false)` setzen; dann gibt es 422. Es zählt die Deklaration der neuesten Version.
+  `"enumOverwritableFromOlder": false` setzen; dann gibt es 422. Es zählt die Deklaration der neuesten Version.
 - Der Schalter greift nicht bei echten Konflikten (If-Match): dort entscheidet `conflict-policy`, und
   `CLIENT_WINS` überschreibt auch dann.
-
-Alles andere (berechnete Werte, mehrere Quellfelder, Typwechsel, `LOSSY`) braucht eine eigene `Migration` – nur
-für die betroffenen Felder. Fehlt sie, startet die App nicht. Im Beispiel-Schema ist das nur `url`.
 
 ## Konfiguration
 
@@ -103,6 +200,7 @@ für die betroffenen Felder. Fehlt sie, startet die App nicht. Im Beispiel-Schem
 config:
   conflict-policy: REJECT          # REJECT | STORED_WINS | CLIENT_WINS
   history-limit: 50
+  schema-dir: schemas              # relativ zum Arbeitsverzeichnis
   versions:
     1: { status: DEPRECATED, deprecation: "2026-06-01T00:00:00Z", sunset: "2027-06-30T00:00:00Z" }
 ```

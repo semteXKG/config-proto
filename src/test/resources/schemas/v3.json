@@ -1,0 +1,22 @@
+{
+  "version": 3,
+  "major": true,
+  "fields": [
+    {
+      "name": "url",
+      "type": "string",
+      "replaces": ["host", "port"],
+      "derived": "http://{host}[:{port}]",
+      "down": "lossy",
+      "downPattern": "[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/?#]*@)?(?<host>\\[[^\\]]*\\]|[^:/?#]+)(?::(?<port>[0-9]*))?(?:[/?#].*)?",
+      "downRule": "Protokoll, Pfad und Query gehen verloren"
+    },
+    {
+      "name": "profile",
+      "type": { "enum": ["PERF", "SAFE"] },
+      "replaces": ["mode"],
+      "down": "map",
+      "enumDownMapping": { "PERF": "fast", "SAFE": "safe" }
+    }
+  ]
+}

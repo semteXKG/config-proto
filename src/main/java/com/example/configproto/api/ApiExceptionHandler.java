@@ -2,6 +2,7 @@ package com.example.configproto.api;
 
 import com.example.configproto.engine.Conflict;
 import com.example.configproto.engine.ConflictException;
+import com.example.configproto.engine.SchemaDefinitionException;
 import com.example.configproto.engine.UnknownVersionException;
 import com.example.configproto.engine.UnprocessableException;
 import com.example.configproto.engine.VersionGoneException;
@@ -45,6 +46,19 @@ public class ApiExceptionHandler {
         return ResponseEntity.unprocessableEntity().body(body);
     }
 
+    @ExceptionHandler(SchemaDefinitionException.class)
+    ResponseEntity<JsonNode> schemaDefinition(SchemaDefinitionException e) {
+        ObjectNode body = body("schema-definition", "Ungültige Schema-Definition");
+        ArrayNode errors = body.putArray("errors");
+        e.errors().forEach(errors::add);
+        return ResponseEntity.unprocessableEntity().body(body);
+    }
+
+    @ExceptionHandler(SchemaExistsException.class)
+    ResponseEntity<JsonNode> schemaExists(SchemaExistsException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body("schema-exists", e.getMessage()));
+    }
+
     @ExceptionHandler(VersionGoneException.class)
     ResponseEntity<JsonNode> gone(VersionGoneException e) {
         ObjectNode body = body("version-gone", e.getMessage())
@@ -74,7 +88,7 @@ public class ApiExceptionHandler {
         return ResponseEntity.badRequest().body(body("bad-request", e.getMessage()));
     }
 
-    private static ObjectNode body(String error, String message) {
+    static ObjectNode body(String error, String message) {
         return JsonNodeFactory.instance.objectNode().put("error", error).put("message", message);
     }
 

@@ -125,7 +125,8 @@ class BrowserApiTest {
                 .andExpect(jsonPath("$[2].fields[1].name").value("url"))
                 .andExpect(jsonPath("$[2].fields[1].down").value("LOSSY"))
                 .andExpect(jsonPath("$[2].fields[1].replaces", hasSize(2)))
-                .andExpect(jsonPath("$[2].fields[1].ownMigration").value(true))
+                .andExpect(jsonPath("$[2].fields[1].ownMigration").value(false))
+                .andExpect(jsonPath("$[2].fields[1].derived").value("http://{host}[:{port}]"))
                 .andExpect(jsonPath("$[2].fields[2].type.values", hasItem("PERF")))
                 .andExpect(jsonPath("$[2].fields[2].enumDownMapping.PERF").value("fast"));
     }

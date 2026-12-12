@@ -102,7 +102,13 @@ public record FieldDeclaration(
         }
 
         public Builder defaultDerived(String rule, String... sources) {
-            this.defaultSpec = new DefaultSpec.Derived(List.of(sources), rule);
+            this.defaultSpec = new DefaultSpec.Derived(List.of(sources), rule, null);
+            return this;
+        }
+
+        /** Wert, den die Engine selbst aus der Vorlage berechnet, wenn er nicht gesetzt ist. */
+        public Builder defaultDerived(Template template) {
+            this.defaultSpec = new DefaultSpec.Derived(template);
             return this;
         }
 
@@ -113,6 +119,11 @@ public record FieldDeclaration(
 
         public Builder down(DownKind kind, String rule) {
             this.down = new DownSpec(kind, rule);
+            return this;
+        }
+
+        public Builder down(DownKind kind, String rule, String pattern) {
+            this.down = new DownSpec(kind, rule, pattern);
             return this;
         }
 

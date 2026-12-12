@@ -18,7 +18,7 @@ Immer den Wrapper verwenden (unter Windows `gradlew.bat` bzw. `.\gradlew` in Pow
 ## Struktur (Vorschlag)
 
 * `engine/` – reine Logik ohne Spring: `SchemaRegistry`, `Migration` (up/down), `FieldDeclaration`, `JsonDiff`, `DeltaApplier`, `Normalizer`, `FidelityCheck`, `WritePipeline`
-* `schema/example/` – Beispiel-Schema v1–v3 aus SPEC.md
+* `schema/` – JSON-Format der Schemas; Beispiel-Schema v1–v3 aus SPEC.md liegt in `schemas/`
 * `store/` – In-Memory-Store mit Revisionshistorie
 * `api/` – Spring-Controller, Header-Handling, Fehler-Mapping (409/412/422/410)
 

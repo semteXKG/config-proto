@@ -7,7 +7,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.configproto.Fixtures;
-import com.example.configproto.schema.example.ExampleSchema;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -20,7 +19,7 @@ import org.junit.jupiter.api.Test;
 /** Die Pflicht-Testszenarien 1–10 aus SPEC.md auf Engine-Ebene (ohne Spring). */
 class WriteScenariosTest {
 
-    private final SchemaRegistry registry = ExampleSchema.registry();
+    private final SchemaRegistry registry = Fixtures.registry();
     private final WritePipeline pipeline = new WritePipeline(registry);
     private final ObjectNode stored = Fixtures.stored();
 

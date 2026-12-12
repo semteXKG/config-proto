@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "fields": [
+    { "name": "timeoutMs", "type": "int", "default": 5000 },
+    {
+      "name": "labels",
+      "type": {
+        "array": {
+          "object": [
+            { "name": "id", "type": "string", "required": true },
+            { "name": "key", "type": "string", "required": true },
+            { "name": "value", "type": "string" }
+          ]
+        }
+      },
+      "default": []
+    }
+  ]
+}

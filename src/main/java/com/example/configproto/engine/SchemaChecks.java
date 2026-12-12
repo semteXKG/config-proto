@@ -2,8 +2,16 @@ package com.example.configproto.engine;
 
 import com.example.configproto.engine.DefaultSpec.Derived;
 import com.example.configproto.engine.DefaultSpec.None;
+import com.example.configproto.engine.DefaultSpec.Static;
 import com.example.configproto.engine.DownSpec.DownKind;
+import com.example.configproto.engine.FieldType.ArrayType;
 import com.example.configproto.engine.FieldType.EnumType;
+import com.example.configproto.engine.FieldType.IntType;
+import com.example.configproto.engine.FieldType.ObjectType;
+import com.example.configproto.engine.FieldType.StringType;
+import com.example.configproto.engine.MigrationSteps.Scale;
+import com.example.configproto.engine.MigrationSteps.Step;
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -11,6 +19,8 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * Prüfregeln für Schema-Deklarationen, ausgeführt beim Start (später in CI). Liefert alle Fehler auf einmal.
@@ -50,6 +60,13 @@ final class SchemaChecks {
             if (f.since() != first.number()) {
                 errors.add("v" + first.number() + "." + f.name() + ": since muss " + first.number() + " sein");
             }
+            if (f.defaultSpec() instanceof Derived || !f.replaces().isEmpty()) {
+                errors.add("v" + first.number() + "." + f.name()
+                        + ": in der ersten Version gibt es nichts abzuleiten oder zu ersetzen");
+            }
+        }
+        if (!first.migration().equals(MigrationSteps.NONE)) {
+            errors.add("v" + first.number() + ".migration: in der ersten Version gibt es nichts umzurechnen");
         }
         for (SchemaVersion current : versions.values()) {
             for (FieldDeclaration f : current.fields()) {
@@ -59,12 +76,40 @@ final class SchemaChecks {
                 }
             }
             SchemaVersion previous = versions.get(current.number() - 1);
+            current.fields().stream()
+                    .filter(f -> previous == null || !previous.field(f.name()).equals(Optional.of(f)))
+                    .forEach(f -> checkValues("v" + current.number() + "." + f.name(), f, errors));
             if (previous != null) {
                 checkVersion(previous, current, errors);
                 checkDerivable(previous, current, migrations.containsKey(previous.number()), errors);
+                checkSteps(previous, current, migrations.containsKey(previous.number()), errors);
             }
         }
         return errors;
+    }
+
+    /** Enum-Werte und statische Defaults, auch in verschachtelten Objekten. */
+    private static void checkValues(String id, FieldDeclaration f, List<String> errors) {
+        int before = errors.size();
+        checkType(id, f.type(), errors);
+        if (errors.size() == before && f.defaultSpec() instanceof Static s) {
+            JsonNode doc = Json.object().set(f.name(), s.value());
+            Validator.validate(doc, List.of(f)).forEach(v -> errors.add(id + ": default passt nicht zum Typ: " + v));
+        }
+    }
+
+    private static void checkType(String id, FieldType type, List<String> errors) {
+        switch (type) {
+            case EnumType e -> {
+                if (e.values().isEmpty() || new HashSet<>(e.values()).size() != e.values().size()) {
+                    errors.add(id + ": enum braucht mindestens einen Wert und keine doppelten, war " + e.values());
+                }
+            }
+            case ObjectType o -> o.fields().forEach(f -> checkValues(id + "." + f.name(), f, errors));
+            case ArrayType a -> checkType(id, a.element(), errors);
+            case StringType s -> { }
+            case IntType i -> { }
+        }
     }
 
     private static void checkVersion(SchemaVersion prev, SchemaVersion cur, List<String> errors) {
@@ -91,6 +136,7 @@ final class SchemaChecks {
                 if (f.defaultSpec() instanceof Derived d) {
                     checkDerived(id, f, d, prev, cur, errors);
                 }
+                checkTextConversion(id, f, prev, cur, errors);
                 // Regel 3: lossy nur in Major-Versionen
                 if (f.down().kind() == DownKind.LOSSY && !cur.major()) {
                     errors.add(id + ": down: lossy erfordert eine Major-Version");
@@ -118,6 +164,9 @@ final class SchemaChecks {
             } else {
                 // Regel 4 (Enum-Erweiterung): jeder neue Wert braucht ein Mapping
                 FieldDeclaration old = prev.field(f.name()).orElseThrow();
+                if (f.required() && !old.required() && !(f.defaultSpec() instanceof Static)) {
+                    errors.add(id + ": war bisher optional und kann nur mit default zum Pflichtfeld werden");
+                }
                 if (f.type() instanceof EnumType e && old.type() instanceof EnumType oldEnum) {
                     List<String> added = e.values().stream().filter(v -> !oldEnum.values().contains(v)).toList();
                     checkEnumMapping(id, added, f, oldEnum, errors);
@@ -137,14 +186,110 @@ final class SchemaChecks {
                                        List<String> errors) {
         for (FieldDeclaration f : cur.fields()) {
             String id = "v" + cur.number() + "." + f.name();
+            if (DeclaredMigration.hasSteps(f, prev, cur)) {
+                continue; // siehe checkSteps
+            }
             Optional<String> reason = DeclaredMigration.reasonForOwnCode(f, prev);
             if (reason.isPresent()) {
                 if (!hasOwnMigration) {
                     errors.add(id + ": braucht eine eigene Migration v" + prev.number() + "→v" + cur.number()
-                            + ", denn " + reason.get());
+                            + " (Block migration oder Java), denn " + reason.get());
                 }
             } else {
                 DeclaredMigration.enumMapping(f, prev).ifPresent(m -> checkEnumUp(id, m, errors));
+            }
+        }
+    }
+
+    /** {@link MigrationSteps}: passende Felder und Typen, und jedes umgerechnete Feld in beiden Richtungen. */
+    private static void checkSteps(SchemaVersion prev, SchemaVersion cur, boolean hasOwnMigration,
+                                   List<String> errors) {
+        String at = "v" + cur.number();
+        MigrationSteps steps = cur.migration();
+        if (hasOwnMigration && !steps.equals(MigrationSteps.NONE)) {
+            errors.add(at + ".migration: für diesen Schritt ist schon eine Java-Migration registriert");
+        }
+        checkDirection(at + ".migration.up", steps.up(), prev, cur, errors);
+        checkDirection(at + ".migration.down", steps.down(), cur, prev, errors);
+
+        Set<String> upTargets = MigrationSteps.targets(steps.up());
+        Set<String> downTargets = MigrationSteps.targets(steps.down());
+        Map<String, List<String>> replacedBy = new TreeMap<>();
+        for (FieldDeclaration f : cur.fields()) {
+            boolean existing = prev.has(f.name());
+            if (!existing) {
+                f.replaces().forEach(r -> replacedBy.computeIfAbsent(r, x -> new ArrayList<>()).add(f.name()));
+            }
+            if (!DeclaredMigration.hasSteps(f, prev, cur)) {
+                continue;
+            }
+            String id = at + "." + f.name();
+            List<String> old = DeclaredMigration.predecessors(f, prev);
+            DownKind down = f.down().kind();
+            if (!existing && (f.defaultSpec() instanceof Derived || f.down().pattern() != null)) {
+                errors.add(id + ": derived bzw. downPattern und migration schließen sich aus");
+            }
+            if (DeclaredMigration.enumMapping(f, prev).isPresent()) {
+                errors.add(id + ": Enum-Werte werden über enumDownMapping abgebildet, nicht über migration");
+            }
+            if (!upTargets.contains(f.name())) {
+                errors.add(id + ": migration.down setzt " + old + ", aber migration.up setzt " + f.name() + " nicht");
+            }
+            if (down == DownKind.DROP) {
+                if (existing) {
+                    errors.add(id + ": wird umgerechnet und braucht down: map oder lossy");
+                }
+                continue;
+            }
+            if (existing && down == DownKind.LOSSY && !cur.major()) {
+                errors.add(id + ": down: lossy erfordert eine Major-Version");
+            }
+            if (old.isEmpty()) {
+                errors.add(id + ": down: " + down.name().toLowerCase() + " braucht replaces");
+            }
+            List<String> missing = old.stream().filter(o -> !downTargets.contains(o)).toList();
+            if (!missing.isEmpty()) {
+                errors.add(id + ": migration.up setzt " + f.name() + ", aber migration.down setzt " + missing + " nicht");
+            }
+            boolean rounds = steps.down().stream().anyMatch(
+                    s -> s instanceof Scale scale && scale.mayRound() && old.contains(scale.target()));
+            if (rounds && down == DownKind.MAP) {
+                errors.add(id + ": migration.down rundet, das braucht down: lossy");
+            }
+        }
+        replacedBy.forEach((old, by) -> {
+            if (by.size() > 1 && !hasOwnMigration && !upTargets.containsAll(by)) {
+                errors.add(at + ": " + by + " ersetzen alle '" + old + "', das braucht Schritte in migration für jedes davon");
+            }
+        });
+    }
+
+    private static void checkDirection(String at, List<Step> steps, SchemaVersion from, SchemaVersion to,
+                                       List<String> errors) {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < steps.size(); i++) {
+            Step step = steps.get(i);
+            String id = at + "[" + i + "]";
+            checkStepFields(id, step, step.sources(), from, errors);
+            checkStepFields(id, step, step.targets(), to, errors);
+            for (String target : step.targets()) {
+                if (!seen.add(target)) {
+                    errors.add(id + ": '" + target + "' wird mehrfach gesetzt");
+                }
+            }
+        }
+    }
+
+    private static void checkStepFields(String id, Step step, Set<String> names, SchemaVersion version,
+                                        List<String> errors) {
+        for (String name : names) {
+            Optional<FieldDeclaration> field = version.field(name);
+            if (field.isEmpty()) {
+                errors.add(id + ": Feld '" + name + "' gibt es in v" + version.number() + " nicht");
+            } else if (step instanceof Scale && !(field.get().type() instanceof IntType)) {
+                errors.add(id + ": scale geht nur mit int, '" + name + "' ist das in v" + version.number() + " nicht");
+            } else {
+                checkScalar(id, field.get(), errors);
             }
         }
     }
@@ -186,6 +331,46 @@ final class SchemaChecks {
             } else if (!f.replaces().contains(s)) {
                 errors.add(id + ": derived aus entfallenem Feld '" + s + "' muss es in replaces deklarieren");
             }
+        }
+    }
+
+    /** {@link Template} (up) und {@link DownSpec#pattern()} (down) müssen zu den beteiligten Feldern passen. */
+    private static void checkTextConversion(String id, FieldDeclaration f, SchemaVersion prev, SchemaVersion cur,
+                                            List<String> errors) {
+        Template template = f.defaultSpec() instanceof Derived d ? d.template() : null;
+        if (template != null) {
+            if (!(f.type() instanceof StringType)) {
+                errors.add(id + ": derived ergibt Text, der Typ muss string sein");
+            }
+            for (String s : template.sources()) {
+                if (cur.has(s) && !prev.has(s)) {
+                    errors.add(id + ": derived aus '" + s + "' geht nicht, das Feld gibt es in v" + prev.number()
+                            + " noch nicht");
+                }
+                prev.field(s).ifPresent(source -> checkScalar(id, source, errors));
+            }
+        }
+        String pattern = f.down().pattern();
+        if (pattern == null) {
+            return;
+        }
+        if (template == null) {
+            errors.add(id + ": downPattern braucht derived als Gegenrichtung");
+        }
+        if (f.down().kind() == DownKind.DROP) {
+            errors.add(id + ": downPattern passt nicht zu down: drop, nötig ist map oder lossy");
+        }
+        Set<String> groups = Pattern.compile(pattern).namedGroups().keySet();
+        if (!groups.equals(Set.copyOf(f.replaces()))) {
+            errors.add(id + ": downPattern braucht genau eine benannte Gruppe je ersetztem Feld " + f.replaces()
+                    + ", hat aber " + groups);
+        }
+        f.replaces().forEach(r -> prev.field(r).ifPresent(target -> checkScalar(id, target, errors)));
+    }
+
+    private static void checkScalar(String id, FieldDeclaration other, List<String> errors) {
+        if (other.type() instanceof ObjectType || other.type() instanceof ArrayType) {
+            errors.add(id + ": '" + other.name() + "' ist kein einfacher Wert und lässt sich nicht in Text umwandeln");
         }
     }
 

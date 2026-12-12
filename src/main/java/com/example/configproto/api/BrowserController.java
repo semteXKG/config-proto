@@ -1,15 +1,16 @@
 package com.example.configproto.api;
 
+import com.example.configproto.api.SchemaCatalog.Snapshot;
 import com.example.configproto.engine.DefaultSpec;
 import com.example.configproto.engine.DocPath;
 import com.example.configproto.engine.FieldDeclaration;
 import com.example.configproto.engine.FieldType;
 import com.example.configproto.engine.Json;
 import com.example.configproto.engine.JsonDiff;
+import com.example.configproto.engine.MigrationSteps;
 import com.example.configproto.engine.Op;
 import com.example.configproto.engine.SchemaRegistry;
 import com.example.configproto.engine.SchemaVersion;
-import com.example.configproto.engine.VersionLifecycle;
 import com.example.configproto.engine.WritePipeline;
 import com.example.configproto.store.ConfigNotFoundException;
 import com.example.configproto.store.InMemoryConfigStore;
@@ -33,30 +34,29 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/browser")
 public class BrowserController {
 
-    private final SchemaRegistry registry;
-    private final VersionLifecycle lifecycle;
-    private final WritePipeline pipeline;
+    private final SchemaCatalog schemas;
     private final InMemoryConfigStore store;
+    private final ConfigService service;
 
-    public BrowserController(SchemaRegistry registry, VersionLifecycle lifecycle, WritePipeline pipeline,
-                             InMemoryConfigStore store) {
-        this.registry = registry;
-        this.lifecycle = lifecycle;
-        this.pipeline = pipeline;
+    public BrowserController(SchemaCatalog schemas, InMemoryConfigStore store, ConfigService service) {
+        this.schemas = schemas;
         this.store = store;
+        this.service = service;
     }
 
     @GetMapping("/schemas")
     ArrayNode schemas() {
+        Snapshot current = schemas.current();
+        SchemaRegistry registry = current.registry();
         ArrayNode out = Json.array();
         for (SchemaVersion v : registry.versions()) {
             ObjectNode entry = out.addObject()
                     .put("version", v.number())
                     .put("major", v.major())
                     .put("latest", v.number() == registry.latestVersion())
-                    .put("status", lifecycle.policy(v.number()).status().name());
+                    .put("status", current.lifecycle().policy(v.number()).status().name());
             ArrayNode fields = entry.putArray("fields");
-            v.fields().forEach(f -> fields.add(describe(f, v.number())));
+            v.fields().forEach(f -> fields.add(describe(f, v.number(), registry)));
         }
         return out;
     }
@@ -75,6 +75,10 @@ public class BrowserController {
 
     @GetMapping("/configs/{id}")
     ObjectNode config(@PathVariable String id) {
+        return service.consistently(() -> describeConfig(id));
+    }
+
+    private ObjectNode describeConfig(String id) {
         List<Revision> history = store.history(id);
         if (history.isEmpty()) {
             throw new ConfigNotFoundException(id);
@@ -104,11 +108,13 @@ public class BrowserController {
             }
         }
         ArrayNode views = out.putArray("views");
-        registry.versions().forEach(v -> views.add(view(stored, v)));
+        schemas.current().registry().versions().forEach(v -> views.add(view(stored, v)));
         return out;
     }
 
     private ObjectNode view(JsonNode stored, SchemaVersion version) {
+        WritePipeline pipeline = schemas.current().pipeline();
+        SchemaRegistry registry = pipeline.registry();
         int k = version.number();
         ObjectNode raw = registry.toVersion(stored, k);
         ObjectNode document = pipeline.view(stored, k);
@@ -135,7 +141,7 @@ public class BrowserController {
         return out;
     }
 
-    private ObjectNode describe(FieldDeclaration f, int version) {
+    private ObjectNode describe(FieldDeclaration f, int version, SchemaRegistry registry) {
         ObjectNode out = describeNested(f)
                 .put("since", f.since())
                 .put("down", f.down().kind().name())
@@ -148,8 +154,16 @@ public class BrowserController {
         } else if (f.defaultSpec() instanceof DefaultSpec.Derived d) {
             out.put("derived", d.rule());
         }
+        if (f.down().pattern() != null) {
+            out.put("downPattern", f.down().pattern());
+        }
         ArrayNode replaces = out.putArray("replaces");
         f.replaces().forEach(replaces::add);
+        MigrationSteps steps = registry.stepsFor(f.name(), version);
+        ArrayNode up = out.putArray("migrationUp");
+        steps.up().forEach(s -> up.add(s.describe()));
+        ArrayNode down = out.putArray("migrationDown");
+        steps.down().forEach(s -> down.add(s.describe()));
         putMapping(out, "enumDownMapping", f.enumDownMapping());
         putMapping(out, "enumUpMapping", f.enumUpMapping());
         return out;
