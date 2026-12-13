@@ -3,6 +3,7 @@ package com.example.configproto.engine;
 import com.example.configproto.engine.DocPath.Field;
 import com.example.configproto.engine.DocPath.Id;
 import com.example.configproto.engine.DocPath.Segment;
+import com.example.configproto.engine.FieldType.EnumType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -25,7 +26,8 @@ import java.util.function.Predicate;
  *       nicht verlustfrei durch vK transportiert. Die Op würde Information überschreiben, die der Client nie
  *       gesehen hat → Fidelity-Fehler (422), kein Konflikt. Ausnahme: {@code overwritable} erlaubt es, weil der
  *       Client den ganzen Wert bewusst ersetzt (Enum-Felder). Ist gar nichts gespeichert (der Unterschied kommt
- *       nur aus verschiedenen Defaults), gibt es auch nichts zu verlieren.</li>
+ *       nur aus verschiedenen Defaults), gibt es auch nichts zu verlieren, außer der neue Wert wurde aus
+ *       {@link EnumType#UNKNOWN} berechnet.</li>
  *   <li>sonst: anwenden.</li>
  * </ol>
  */
@@ -53,6 +55,7 @@ public final class DeltaApplier {
                 continue;
             }
             boolean concurrent = !Json.same(s, r);
+            boolean fromUnknown = madeFromUnknown(op) && !Json.same(r, op.from());
             if (concurrent && !Json.same(s, op.from())) {
                 Conflict conflict = new Conflict(op.path(), op.from(), op.to(), s);
                 switch (policy) {
@@ -62,20 +65,29 @@ public final class DeltaApplier {
                         storedWon = true;
                     }
                     case CLIENT_WINS -> {
-                        resolved.add(conflict);
-                        write(result, op, storedEffective);
+                        if (fromUnknown) {
+                            lossy.add(op); // kein Wert des Clients, sondern aus dem Platzhalter berechnet
+                        } else {
+                            resolved.add(conflict);
+                            write(result, op, storedEffective);
+                        }
                     }
                 }
                 continue;
             }
             boolean nothingStored = stored == null || Json.isAbsent(op.path().get(stored));
-            if (!concurrent && !nothingStored && !Json.same(r, op.from()) && !overwritable.test(op.path())) {
+            if (!concurrent && (!nothingStored || fromUnknown) && !Json.same(r, op.from()) && !overwritable.test(op.path())) {
                 lossy.add(op);
                 continue;
             }
             write(result, op, storedEffective);
         }
         return new Outcome(result, conflicts, resolved, lossy, storedWon);
+    }
+
+    /** Z.B. ein Text aus einer Vorlage, die ein Enum-Feld mit einem für den Client unbekannten Wert einsetzt. */
+    private static boolean madeFromUnknown(Op op) {
+        return op.kind() != Op.Kind.DEL && op.to().toString().contains(EnumType.UNKNOWN);
     }
 
     private static void write(ObjectNode root, Op op, JsonNode effective) {

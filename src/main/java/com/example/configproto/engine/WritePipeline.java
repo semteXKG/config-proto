@@ -52,7 +52,7 @@ public final class WritePipeline {
         List<Violation> violations = new ArrayList<>();
         ObjectNode w = Normalizer.normalizeWrite(written, base, vk.fields(), violations);
         if (violations.isEmpty()) {
-            violations.addAll(Validator.validate(w, vk.fields()));
+            violations.addAll(Validator.validateView(w, vk.fields()));
         }
         if (create) {
             violations.addAll(notCreatableFrom(k, vn));

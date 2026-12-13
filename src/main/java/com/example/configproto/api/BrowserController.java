@@ -178,6 +178,8 @@ public class BrowserController {
         if (f.down().pattern() != null) {
             out.put("downPattern", f.down().pattern());
         }
+        ArrayNode unknown = out.putArray("unknownToOlder");
+        registry.unknownToOlder(f.name(), version).forEach(unknown::add);
         ArrayNode replaces = out.putArray("replaces");
         f.replaces().forEach(replaces::add);
         MigrationSteps steps = registry.stepsFor(f.name(), version);

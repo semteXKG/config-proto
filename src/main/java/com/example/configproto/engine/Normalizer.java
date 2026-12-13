@@ -1,6 +1,7 @@
 package com.example.configproto.engine;
 
 import com.example.configproto.engine.FieldType.ArrayType;
+import com.example.configproto.engine.FieldType.EnumType;
 import com.example.configproto.engine.FieldType.ObjectType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -19,7 +20,8 @@ import java.util.stream.Collectors;
  *       eingesetzt.</li>
  *   <li>{@link #normalizeWrite}: Schreibsicht – ein weggelassenes Feld bedeutet „unverändert“ (Wert aus base'),
  *       explizites {@code null} bedeutet „löschen“ (nur bei optionalen Feldern; danach greift der Default).
- *       Unbekannte Felder werden gemeldet statt still verworfen.</li>
+ *       {@link EnumType#UNKNOWN} in einem Enum-Feld der obersten Ebene zählt als weggelassen. Unbekannte Felder
+ *       werden gemeldet statt still verworfen.</li>
  * </ul>
  */
 public final class Normalizer {
@@ -60,7 +62,12 @@ public final class Normalizer {
 
     public static ObjectNode normalizeWrite(JsonNode written, JsonNode base, List<FieldDeclaration> fields,
                                             List<Violation> violations) {
-        return normalizeWriteObject(written, base, fields, DocPath.ROOT, violations);
+        JsonNode known = written;
+        if (written instanceof ObjectNode object) {
+            known = object.deepCopy().without(fields.stream().filter(f -> Validator.isUnknown(written, f))
+                    .map(FieldDeclaration::name).toList());
+        }
+        return normalizeWriteObject(known, base, fields, DocPath.ROOT, violations);
     }
 
     private static ObjectNode normalizeWriteObject(JsonNode written, JsonNode base, List<FieldDeclaration> fields,

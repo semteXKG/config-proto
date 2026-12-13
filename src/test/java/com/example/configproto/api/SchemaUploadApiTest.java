@@ -305,4 +305,24 @@ class SchemaUploadApiTest {
         mvc.perform(get("/schemas/sensor")).andExpect(jsonPath("$.versions[0].status").value("GONE"))
                 .andExpect(jsonPath("$.versions[3].status").value("SUPPORTED"));
     }
+
+    @Test
+    void aNewEnumValueWithoutMappingIsUnknownToOldClients() throws Exception {
+        upload("{\"id\":\"sensor\",\"version\":4,\"fields\":[{\"name\":\"profile\",\"type\":{\"enum\":[\"PERF\",\"SAFE\",\"ECO\"]}}]}")
+                .andExpect(status().isCreated());
+        String location = create(4, "{\"name\":\"x\",\"profile\":\"ECO\"}");
+
+        for (String body : new String[] {read(location, 1).replace("\"x\"", "\"y\""), "{\"mode\":\"UNKNOWN_MIGRATION\"}"}) {
+            patchConfig(location, 1, body).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.mode").value("UNKNOWN_MIGRATION"));
+        }
+        mvc.perform(get(location)).andExpect(jsonPath("$.name").value("y")).andExpect(jsonPath("$.profile").value("ECO"))
+                .andExpect(header().string("ETag", "\"2\""));
+        patchConfig(location, 1, "{\"mode\":\"safe\"}").andExpect(status().isOk());
+        mvc.perform(get(location)).andExpect(jsonPath("$.profile").value("SAFE"));
+
+        mvc.perform(get("/browser/schemas"))
+                .andExpect(jsonPath("$[1].versions[3].fields[2].unknownToOlder[0]").value("ECO"))
+                .andExpect(jsonPath("$[1].versions[2].fields[2].unknownToOlder").isEmpty());
+    }
 }

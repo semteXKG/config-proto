@@ -79,7 +79,7 @@ class SchemaChecksTest {
     }
 
     @Test
-    void enumExtensionNeedsDownMappingForEveryNewValue() {
+    void enumExtensionNeedsNoDownMapping() {
         FieldDeclaration v1Mode = field("mode", FieldType.enumOf("a", "b")).build();
         FieldDeclaration v2Mode = field("mode", FieldType.enumOf("a", "b", "c")).build();
         FieldDeclaration v2ModeMapped = field("mode", FieldType.enumOf("a", "b", "c"))
@@ -90,11 +90,12 @@ class SchemaChecksTest {
             return all;
         };
 
-        assertStartFailure(() -> new SchemaRegistry(
-                        List.of(new SchemaVersion(1, true, withName.apply(List.of(v1Mode))),
-                                new SchemaVersion(2, false, withName.apply(List.of(v2Mode)))),
-                        List.of(identity(1))),
-                "'c'");
+        // c erscheint in v1 als UNKNOWN_MIGRATION
+        assertThatCode(() -> new SchemaRegistry(
+                List.of(new SchemaVersion(1, true, withName.apply(List.of(v1Mode))),
+                        new SchemaVersion(2, false, withName.apply(List.of(v2Mode)))),
+                List.of(identity(1))))
+                .doesNotThrowAnyException();
         assertThatCode(() -> new SchemaRegistry(
                 List.of(new SchemaVersion(1, true, withName.apply(List.of(v1Mode))),
                         new SchemaVersion(2, false, withName.apply(List.of(v2ModeMapped)))),
@@ -103,18 +104,18 @@ class SchemaChecksTest {
     }
 
     @Test
-    void replacingEnumNeedsMappingForAllValues() {
+    void replacingEnumNeedsMappingForAllOldValues() {
         FieldDeclaration mode = field("mode", FieldType.enumOf("fast", "safe")).build();
         FieldDeclaration profile = field("profile", FieldType.enumOf("PERF", "SAFE", "ECO")).since(2)
                 .replaces("mode").down(DownKind.MAP, "profile → mode")
-                .enumDownMapping(Map.of("PERF", "fast", "SAFE", "safe"))
+                .enumDownMapping(Map.of("PERF", "fast"))
                 .build();
 
         assertStartFailure(() -> new SchemaRegistry(
                         List.of(new SchemaVersion(1, true, List.of(NAME, mode)),
                                 new SchemaVersion(2, false, List.of(NAME, profile))),
                         List.of(identity(1))),
-                "'ECO'");
+                "'safe'");
     }
 
     @Test

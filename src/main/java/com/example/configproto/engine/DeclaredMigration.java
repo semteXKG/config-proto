@@ -83,7 +83,7 @@ final class DeclaredMigration implements Migration {
                 EnumMapping m = mapping.get();
                 String oldName = m.sameField() ? f.name() : f.replaces().get(0);
                 up.add(move(oldName, f.name(), mapValue(oldName, m::up)));
-                down.add(move(f.name(), oldName, mapValue(f.name(), m::down)));
+                down.add(move(f.name(), oldName, mapValue(f.name(), v -> Optional.of(m.down(v)))));
             } else if (!prev.has(f.name())) {
                 if (f.down().kind() == DownKind.DROP) {
                     down.add(doc -> doc.remove(f.name()));

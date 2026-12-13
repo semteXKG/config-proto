@@ -136,6 +136,16 @@ public final class SchemaRegistry {
                 current.migration().down().stream().filter(s -> !Collections.disjoint(s.targets(), old)).toList());
     }
 
+    /** Enum-Werte, die in dieser Version dazukamen und für die vorige {@link FieldType.EnumType#UNKNOWN} sind. */
+    public List<String> unknownToOlder(String field, int version) {
+        SchemaVersion before = versions.get(version - 1);
+        SchemaVersion current = version(version);
+        return before == null ? List.of() : current.field(field)
+                .filter(f -> !DeclaredMigration.hasSteps(f, before, current))
+                .flatMap(f -> DeclaredMigration.enumMapping(f, before))
+                .map(EnumMapping::unknownToOlder).orElse(List.of());
+    }
+
     private boolean isStable(String name, int inVersion, int k) {
         if (inVersion <= k) {
             return true;

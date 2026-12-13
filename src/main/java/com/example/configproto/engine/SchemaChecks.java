@@ -162,6 +162,10 @@ final class SchemaChecks {
     private static void checkValues(String id, FieldDeclaration f, List<String> errors) {
         int before = errors.size();
         checkType(id, f.type(), errors);
+        if (f.type() instanceof EnumType e) {
+            f.enumDownMapping().keySet().stream().filter(v -> !e.values().contains(v)).sorted().forEach(v ->
+                    errors.add(id + ": enumDownMapping nennt '" + v + "', den Wert gibt es nicht in " + e.values()));
+        }
         if (errors.size() == before && f.defaultSpec() instanceof Static s) {
             JsonNode doc = Json.object().set(f.name(), s.value());
             Validator.validate(doc, List.of(f)).forEach(v -> errors.add(id + ": default passt nicht zum Typ: " + v));
@@ -173,6 +177,9 @@ final class SchemaChecks {
             case EnumType e -> {
                 if (e.values().isEmpty() || new HashSet<>(e.values()).size() != e.values().size()) {
                     errors.add(id + ": enum braucht mindestens einen Wert und keine doppelten, war " + e.values());
+                }
+                if (e.values().contains(EnumType.UNKNOWN)) {
+                    errors.add(id + ": " + EnumType.UNKNOWN + " ist reserviert und in jedem enum schon enthalten");
                 }
             }
             case ObjectType o -> o.fields().forEach(f -> checkValues(id + "." + f.name(), f, errors));
@@ -224,7 +231,8 @@ final class SchemaChecks {
                 if (!f.replaces().isEmpty() && f.down().kind() == DownKind.DROP) {
                     errors.add(id + ": ersetzt " + f.replaces() + " und braucht daher down: map oder lossy");
                 }
-                // Regel 4 (Ersatz eines Enum-Feldes): jeder Wert braucht ein Mapping
+                // Regel 4 (Ersatz eines Enum-Feldes): Mappings müssen auf alte Werte zeigen. Was fehlt, ist für ältere
+                // Versionen UNKNOWN_MIGRATION; dass alte Werte erhalten bleiben, prüft checkEnumUp.
                 if (f.type() instanceof EnumType e && !DeclaredMigration.hasSteps(f, prev, cur)) {
                     Optional<EnumType> replacedEnum = f.replaces().stream()
                             .map(prev::field).flatMap(Optional::stream)
@@ -234,7 +242,7 @@ final class SchemaChecks {
                     replacedEnum.ifPresent(old -> checkEnumMapping(id, e.values(), f, old, errors));
                 }
             } else {
-                // Regel 4 (Enum-Erweiterung): jeder neue Wert braucht ein Mapping
+                // Regel 4 (Enum-Erweiterung): ebenso
                 FieldDeclaration old = prev.field(f.name()).orElseThrow();
                 if (f.required() && !old.required() && !(f.defaultSpec() instanceof Static)) {
                     errors.add(id + ": war bisher optional und kann nur mit default zum Pflichtfeld werden");
@@ -385,19 +393,25 @@ final class SchemaChecks {
     }
 
     private static void checkEnumUp(String id, EnumMapping mapping, List<String> errors) {
+        mapping.field().enumUpMapping().keySet().stream().filter(v -> !mapping.oldType().values().contains(v)).sorted()
+                .forEach(v -> errors.add(id + ": enumUpMapping nennt '" + v + "', den Wert gab es vorher nicht in "
+                        + mapping.oldType().values()));
         for (String old : mapping.oldType().values()) {
             List<String> candidates = mapping.sourcesOf(old);
             Optional<String> target = mapping.up(old);
             if (target.isEmpty()) {
                 errors.add(id + ": alter Enum-Wert '" + old + "' braucht ein enumUpMapping ("
-                        + (candidates.isEmpty() ? "kein neuer Wert bildet darauf ab" : "mehrdeutig: " + candidates)
-                        + ")");
+                        + (candidates.isEmpty() ? "kein neuer Wert bildet per enumDownMapping darauf ab"
+                                : "mehrdeutig: " + candidates) + ")");
             } else if (!mapping.newType().values().contains(target.get())) {
                 errors.add(id + ": enumUpMapping '" + old + "' → '" + target.get() + "' zeigt auf keinen neuen Wert "
                         + mapping.newType().values());
             } else if (!candidates.isEmpty() && !candidates.contains(target.get())) {
                 errors.add(id + ": enumUpMapping '" + old + "' → '" + target.get()
                         + "' widerspricht dem down-Mapping, erlaubt: " + candidates);
+            } else if (mapping.down(target.get()).equals(EnumType.UNKNOWN)) {
+                errors.add(id + ": '" + old + "' wird zu '" + target.get() + "', käme für ältere Versionen aber als "
+                        + EnumType.UNKNOWN + " zurück. Nötig ist ein enumDownMapping '" + target.get() + "' → '" + old + "'");
             }
         }
     }
@@ -468,9 +482,7 @@ final class SchemaChecks {
                                          List<String> errors) {
         for (String value : values) {
             String target = f.enumDownMapping().get(value);
-            if (target == null) {
-                errors.add(id + ": Enum-Wert '" + value + "' braucht ein down-Mapping");
-            } else if (!old.values().contains(target)) {
+            if (target != null && !target.equals(EnumType.UNKNOWN) && !old.values().contains(target)) {
                 errors.add(id + ": down-Mapping '" + value + "' → '" + target + "' zeigt auf keinen alten Wert "
                         + old.values());
             }

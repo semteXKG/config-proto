@@ -75,7 +75,7 @@ public record MigrationSteps(List<Step> up, List<Step> down) {
 
         @Override
         public void run(ObjectNode source, SchemaVersion from, SchemaVersion to, ObjectNode out) {
-            template.render(source).ifPresent(text -> put(out, target, text, to));
+            template.render(source).ifPresent(text -> put(out, target, text, from, to));
         }
 
         @Override
@@ -116,7 +116,7 @@ public record MigrationSteps(List<Step> up, List<Step> down) {
                 return;
             }
             List<FieldDeclaration> fields = List.of(field);
-            List<Violation> wrong = Validator.validate(
+            List<Violation> wrong = Validator.validateView(
                     Normalizer.normalize(Json.object().set(target, value), fields), fields);
             if (!wrong.isEmpty()) {
                 throw new MigrationException(target, at + "Ergebnis " + Json.render(value) + " passt nicht: " + wrong);
@@ -210,7 +210,7 @@ public record MigrationSteps(List<Step> up, List<Step> down) {
             for (String target : targets()) {
                 String text = m.group(target);
                 if (text != null) {
-                    put(out, target, text, to);
+                    put(out, target, text, from, to);
                 }
             }
         }
@@ -252,7 +252,7 @@ public record MigrationSteps(List<Step> up, List<Step> down) {
             }
             BigDecimal scaled = value.decimalValue().multiply(BigDecimal.valueOf(factor))
                     .divide(BigDecimal.valueOf(divisor), 0, RoundingMode.HALF_UP);
-            put(out, target, scaled.toPlainString(), to); // zu groß für int: bleibt leer
+            put(out, target, scaled.toPlainString(), from, to); // zu groß für int: bleibt leer
         }
 
         @Override
@@ -271,14 +271,21 @@ public record MigrationSteps(List<Step> up, List<Step> down) {
         return steps.stream().flatMap(s -> s.targets().stream()).collect(Collectors.toCollection(TreeSet::new));
     }
 
-    private static void put(ObjectNode out, String target, String text, SchemaVersion to) {
-        to.field(target).flatMap(f -> fromText(text, f.type())).ifPresent(value -> out.set(target, value));
+    private static void put(ObjectNode out, String target, String text, SchemaVersion from, SchemaVersion to) {
+        FieldDeclaration field = to.field(target).orElse(null);
+        if (field == null) {
+            return;
+        }
+        // Nach unten heißt ein fehlender Enum-Wert: die ältere Version kennt ihn nicht.
+        boolean unknown = field.type() instanceof EnumType e && !e.values().contains(text)
+                && (to.number() < from.number() || text.equals(EnumType.UNKNOWN));
+        fromText(unknown ? EnumType.UNKNOWN : text, field.type()).ifPresent(value -> out.set(target, value));
     }
 
     private static Optional<JsonNode> fromText(String text, FieldType type) {
         return switch (type) {
             case StringType s -> Optional.of(TextNode.valueOf(text));
-            case EnumType e -> e.values().contains(text) ? Optional.of(TextNode.valueOf(text)) : Optional.empty();
+            case EnumType e -> e.values().contains(text) || text.equals(EnumType.UNKNOWN) ? Optional.of(TextNode.valueOf(text)) : Optional.empty();
             case IntType i -> {
                 try {
                     yield Optional.of(IntNode.valueOf(Integer.parseInt(text)));

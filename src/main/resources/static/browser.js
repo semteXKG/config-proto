@@ -120,6 +120,9 @@ function schemaCell(field, version, isFirst) {
     }
     const mapping = (title, map) => map && note(`${title}: ${Object.entries(map).map(([a, b]) => `${a} → ${b}`).join(', ')}`);
     out.push(mapping('Für ältere Versionen', field.enumDownMapping), mapping('Aus älteren Versionen', field.enumUpMapping));
+    if (field.unknownToOlder.length) {
+        out.push(note(`Für ältere Versionen UNKNOWN_MIGRATION: ${field.unknownToOlder.join(', ')}`, true));
+    }
     if (steps.length) return out;
     if (field.ownMigration) out.push(note('Migration: eigener Code'));
     else if (isNew) out.push(note('Migration: aus der Deklaration abgeleitet'));

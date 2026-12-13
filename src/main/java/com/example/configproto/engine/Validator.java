@@ -24,6 +24,23 @@ public final class Validator {
         return out;
     }
 
+    /**
+     * Wie {@link #validate}, aber für die Sicht einer älteren Version: Enum-Felder der obersten Ebene dürfen
+     * {@link EnumType#UNKNOWN} enthalten.
+     */
+    public static List<Violation> validateView(JsonNode doc, List<FieldDeclaration> fields) {
+        List<Violation> out = validate(doc, fields);
+        Set<String> unknown = fields.stream().filter(f -> isUnknown(doc, f)).map(FieldDeclaration::name)
+                .collect(Collectors.toSet());
+        out.removeIf(v -> unknown.contains(v.path()));
+        return out;
+    }
+
+    /** Ob das Feld ein Enum ist und {@code doc} dafür {@link EnumType#UNKNOWN} enthält. */
+    static boolean isUnknown(JsonNode doc, FieldDeclaration field) {
+        return field.type() instanceof EnumType && EnumType.UNKNOWN.equals(doc.path(field.name()).textValue());
+    }
+
     private static void validateObject(JsonNode node, List<FieldDeclaration> fields, DocPath at,
                                        List<Violation> out) {
         if (node == null || !node.isObject()) {

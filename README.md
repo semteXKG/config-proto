@@ -103,6 +103,9 @@ Fehlt `labels` ganz, bleibt die Liste unverändert.
    Dateien und über `POST /schemas`. Die Beispiel-Schemas dort sind inhaltlich unverändert die aus SPEC.md.
 10. **Mehrere Schemas.** SPEC.md kennt nur eines. Deshalb braucht `POST /configs` zusätzlich `Config-Schema`, und
     `GET /schemas` liefert eine Liste von Schemas statt einer Liste von Versionen.
+11. **Neue Enum-Werte ohne Mapping.** SPEC.md verlangt für jeden ein `down`-Mapping. Stattdessen sehen alte Clients
+    `UNKNOWN_MIGRATION`. Damit entfällt auch die dort genannte Grenze, dass ein alter Client den Ersatzwert nicht
+    ausdrücklich setzen kann; mit `enumDownMapping` gilt sie weiter.
 
 ## Schema ändern
 
@@ -148,10 +151,10 @@ unten), `supportedFrom` (älteste weiter unterstützte Version, siehe [Breaking 
 | `down` | was ältere Versionen sehen: `drop` nichts (Standard), `map` den Wert im ersetzten Feld, `lossy` dasselbe mit Verlust (nur mit `major`) |
 | `downPattern` | Gegenstück zu `derived`: regulärer Ausdruck für den ganzen Wert mit einer benannten Gruppe je ersetztem Feld, siehe `url` in [v3.json](schemas/sensor/v3.json) |
 | `downRule` | Erklärung für Menschen, erscheint im Datenbrowser |
-| `enumDownMapping` | neuer Enum-Wert → Wert, den ältere Versionen sehen |
+| `enumDownMapping` | neuer Enum-Wert → Wert, den ältere Versionen sehen. Ohne Eintrag sehen sie `UNKNOWN_MIGRATION`, siehe [unten](#neue-enum-werte-und-alte-clients) |
 | `enumUpMapping` | alter → neuer Enum-Wert, nur nötig, wo `enumDownMapping` nicht eindeutig umkehrbar ist |
 | `creatableFromOlder` | `false`: neue Configs gehen nur ab dieser Version (Standard: `true`) |
-| `enumOverwritableFromOlder` | `false`: schützt neue Enum-Werte vor alten Clients, siehe unten (Standard: `true`) |
+| `enumOverwritableFromOlder` | `false`: alte Clients dürfen neue Enum-Werte nicht ersetzen, siehe [unten](#neue-enum-werte-und-alte-clients) (Standard: `true`) |
 
 **Umrechnen: `migration`.** Was sich nicht an einem einzelnen Feld ausdrücken lässt, kommt in diesen Block der Version,
 immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down` zurück:
@@ -249,7 +252,7 @@ Was sich umrechnen lässt, rechnet die App um, und alte Clients merken nichts da
 | Umbenennen | `{ "name": "title", "type": "string", "required": true, "replaces": ["name"], "down": "map" }`; alte Clients lesen und schreiben den Wert weiter unter dem alten Namen |
 | Zusammenlegen, aufteilen | `replaces` mit `derived` oder `migration` |
 | Typ oder Einheit ändern | `migration` in beide Richtungen |
-| Neuer Enum-Wert | `enumDownMapping` |
+| Neuer Enum-Wert | nichts zu tun: alte Clients sehen `UNKNOWN_MIGRATION`. Gibt es einen gleichwertigen alten Wert: `enumDownMapping` |
 | Enum-Wert entfällt | zuerst die Configs ändern, die ihn noch nutzen; vorher wird die Version abgelehnt |
 | Neues Pflichtfeld | `default`. Gibt es keinen sinnvollen: `"creatableFromOlder": false` und vorhandene Configs mit `migration.up` füllen. Alte Clients können dann ändern, aber nichts Neues anlegen |
 | Pflichtfeld entfällt | Ersatzwert für alte Clients **oder** alte Versionen abschalten, siehe unten |
@@ -311,13 +314,30 @@ die App nicht.
 mit, wenn ein alter Client die Quelle ändert. Hat jemand ihn selbst gesetzt, wird die Änderung des alten Clients mit
 422 abgelehnt, statt den eigenen Wert zu überschreiben.
 
-**Neue Enum-Werte und alte Clients.** Kommt in v2 `c` dazu und v1 sieht dafür `b`, gilt für v1-Clients:
+### Neue Enum-Werte und alte Clients
 
-- `b` zurückschicken heißt „nicht geändert“, `c` bleibt gespeichert.
-- Einen anderen Wert (oder `null`) schicken ersetzt `c`. Soll das nicht gehen, am Feld
+Kennt eine alte Version einen gespeicherten Enum-Wert nicht, liest ihr Client `UNKNOWN_MIGRATION`. **Jeder Client muss
+diesen Wert von Anfang an kennen**, er gehört zu jedem Enum, auch wenn er nicht im Schema steht. Am besten zeigt der
+Client ihn als „unbekannt“ an und bietet ihn nicht zur Auswahl an.
+
+- **Zurückschicken heißt „nicht ändern“**, bei `PUT` und `PATCH`. Das gilt auch, wenn inzwischen jemand anders einen neuen
+  Wert gespeichert hat.
+- Beim Anlegen zählt er als nicht gesetzt: Es gilt der Default, ohne Default fehlt ein Pflichtfeld (422).
+- Gespeichert wird er nie, und Schemas dürfen ihn nicht selbst definieren.
+- Einen bekannten Wert (oder `null`) schicken ersetzt den neuen Wert. Soll das nicht gehen, am Feld
   `"enumOverwritableFromOlder": false` setzen; dann gibt es 422. Es zählt die Deklaration der neuesten Version.
 - Der Schalter greift nicht bei echten Konflikten (If-Match): dort entscheidet `conflict-policy`, und
   `CLIENT_WINS` überschreibt auch dann.
+- Das gilt für Enum-Felder der obersten Ebene, nicht für Enums in Objekten und Listen. Wer dort Werte ergänzt, braucht
+  weiterhin `migration`.
+- Wird der Wert per Vorlage in einen Text eingesetzt (`"derived": "{name} ({mode})"`), kann ein alter Client die übrigen
+  Felder der Vorlage nicht ändern, solange er `mode` nicht kennt (422).
+
+**Mit `enumDownMapping`** sieht v1 statt `UNKNOWN_MIGRATION` einen eigenen Wert, z.B. `b` für `c`. Sinnvoll ist das nur, wenn
+beide dasselbe bedeuten, etwa nach einer Umbenennung:
+
+- `b` zurückschicken heißt „nicht geändert“, `c` bleibt gespeichert. Der Client kann `b` also nicht bewusst setzen.
+- Hat inzwischen jemand einen anderen Wert gespeichert, überschreibt ihn `b`, sofern der Client kein If-Match schickt.
 
 ## Konfiguration
 

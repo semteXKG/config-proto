@@ -12,6 +12,13 @@ public sealed interface FieldType {
     }
 
     record EnumType(List<String> values) implements FieldType {
+
+        /**
+         * Sieht ein Client anstelle eines Werts, den seine Version nicht kennt. Schickt er es zurück, heißt das „nicht
+         * ändern“. In jedem Enum reserviert und nie gespeichert.
+         */
+        public static final String UNKNOWN = "UNKNOWN_MIGRATION";
+
         public EnumType {
             values = List.copyOf(values);
         }
