@@ -1,11 +1,7 @@
 package com.example.configproto.api;
 
-import com.example.configproto.engine.VersionPolicy;
-import com.example.configproto.engine.VersionStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -79,8 +75,8 @@ public class ConfigController {
     private ResponseEntity<JsonNode> respond(HttpStatus status, ConfigService.Result result, URI location) {
         HttpHeaders headers = new HttpHeaders();
         headers.setETag("\"" + result.revision() + "\"");
-        headers.set(SCHEMA_HEADER, result.schema());
-        headers.set(VERSION_HEADER, String.valueOf(result.version()));
+        LifecycleHeaders.addSchema(headers, result.schema(), result.latestVersion());
+        LifecycleHeaders.addVersion(headers, result.schema(), result.version(), result.versionPolicy());
         if (location != null) {
             headers.setLocation(location);
         }
@@ -91,19 +87,6 @@ public class ConfigController {
             headers.set("Config-Conflicts-Resolved", result.policy() + ": " + result.resolvedConflicts().stream()
                     .map(c -> c.path().toString()).collect(Collectors.joining(", ")));
         }
-        addLifecycleHeaders(headers, result.versionPolicy());
         return new ResponseEntity<>(result.body(), headers, status);
-    }
-
-    /** {@code Deprecation} (RFC 9745) und {@code Sunset} (RFC 8594) für Versionen im Status DEPRECATED. */
-    static void addLifecycleHeaders(HttpHeaders headers, VersionPolicy policy) {
-        if (policy.status() != VersionStatus.DEPRECATED) {
-            return;
-        }
-        headers.set("Deprecation", policy.deprecation() != null
-                ? "@" + policy.deprecation().getEpochSecond() : "true");
-        if (policy.sunset() != null) {
-            headers.set("Sunset", DateTimeFormatter.RFC_1123_DATE_TIME.format(policy.sunset().atOffset(ZoneOffset.UTC)));
-        }
     }
 }

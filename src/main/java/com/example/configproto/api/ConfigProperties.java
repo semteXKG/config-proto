@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * config.schema-dir=schemas
  * config.schemas.sensor.versions.1.status=DEPRECATED
  * config.schemas.sensor.versions.1.deprecation=2026-06-01T00:00:00Z
+ * config.schemas.sensor.versions.1.read-only-from=2027-04-30T00:00:00Z
  * config.schemas.sensor.versions.1.sunset=2027-06-30T00:00:00Z
  * </pre>
  */
@@ -37,8 +38,11 @@ public record ConfigProperties(
         }
     }
 
-    /** Zeitpunkte als ISO-8601-Instant, z.B. {@code 2027-06-30T00:00:00Z}. */
+    /**
+     * Zeitpunkte als ISO-8601-Instant, z.B. {@code 2027-06-30T00:00:00Z}. Sie wirken von selbst, sobald sie erreicht sind,
+     * und gehen denen aus {@code retire} im Schema vor.
+     */
     public record VersionSettings(@DefaultValue("SUPPORTED") VersionStatus status, String deprecation,
-                                  String sunset) {
+                                  String readOnlyFrom, String sunset) {
     }
 }

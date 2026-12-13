@@ -80,6 +80,16 @@ function sample(type, name) {
     }
 }
 
+/** Was einer Version noch bevorsteht, z.B. „nur Lesen ab 1.3.2027“. Ist sie schon GONE, steht das im Status. */
+function schedule(version) {
+    const day = instant => new Date(instant).toLocaleDateString('de');
+    return [
+        version.status === 'SUPPORTED' && version.deprecation && `veraltet ab ${day(version.deprecation)}`,
+        ['SUPPORTED', 'DEPRECATED'].includes(version.status) && version.readOnlyFrom && `nur Lesen ab ${day(version.readOnlyFrom)}`,
+        version.status !== 'GONE' && version.sunset && `Ende am ${day(version.sunset)}`,
+    ].filter(Boolean).join(', ');
+}
+
 /** Versionen als Spalten, verwandte Felder als Zeilen. cell(field, version) liefert den Inhalt je Feld. */
 function matrix(schema, cell, { changedFields = new Set(), definitionLinks = false } = {}) {
     return h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Versionen im Vergleich' },
@@ -87,6 +97,7 @@ function matrix(schema, cell, { changedFields = new Set(), definitionLinks = fal
             h('thead', {}, h('tr', {}, schema.versions.map(s => h('th', { scope: 'col' }, `v${s.version}`,
                 h('small', {}, [s.status, s.major && 'Major', s.latest && 'neueste, wird gespeichert']
                     .filter(Boolean).join(' · ')),
+                schedule(s) && h('small', {}, schedule(s)),
                 definitionLinks && h('small', {}, h('a', { href: `/schemas/${schema.id}/versions/${s.version}` }, 'JSON')))))),
             h('tbody', {}, schema.rows.map(row => h('tr', { class: [...row.names].some(n => changedFields.has(n)) && 'changed' },
                 schema.versions.map(s => h('td', {}, row.versions[s.version]
@@ -160,7 +171,9 @@ function showNewSchema(schema) {
     const hints = schema
         ? ['Nur nennen, was sich ändert. Alle anderen Felder bleiben, wie sie sind.',
             `Gespeicherte Configs dieses Schemas werden sofort auf v${version} gehoben. Die Version landet als `
-            + `${schema.id}/v${version}.json im Schema-Ordner und lässt sich danach nicht mehr ändern.`]
+            + `${schema.id}/v${version}.json im Schema-Ordner und lässt sich danach nicht mehr ändern.`,
+            'Mit retire legt sie fest, wann ältere Versionen enden: '
+            + `"retire": { "olderThan": ${version}, "readOnlyFrom": "2030-01-01T00:00:00Z", "goneFrom": "2030-03-01T00:00:00Z" }`]
         : ['Die id ist der eindeutige Name des Schemas: Kleinbuchstaben, Ziffern und Bindestriche. Sie bleibt für immer.',
             'Das Schema landet als <id>/v1.json im Schema-Ordner. Version 1 lässt sich danach nicht mehr ändern.'];
     const form = editor([], h('div', {}, hints.map(hint => h('p', { class: 'muted' }, hint))),

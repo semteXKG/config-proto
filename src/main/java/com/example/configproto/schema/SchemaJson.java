@@ -11,6 +11,7 @@ import com.example.configproto.engine.MigrationSteps.Compute;
 import com.example.configproto.engine.MigrationSteps.Scale;
 import com.example.configproto.engine.MigrationSteps.Split;
 import com.example.configproto.engine.MigrationSteps.Step;
+import com.example.configproto.engine.RetirePlan;
 import com.example.configproto.engine.SchemaDefinitionException;
 import com.example.configproto.engine.SchemaVersion;
 import com.example.configproto.engine.Template;
@@ -22,6 +23,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -44,6 +48,7 @@ import java.util.regex.Pattern;
  *   <li>{@code removes}: Felder, die ersatzlos entfallen.</li>
  *   <li>{@code migration}: Umrechnungen, die sich nicht aus einem Feld ergeben, siehe {@link MigrationSteps}.</li>
  *   <li>{@code supportedFrom}: schaltet alle Versionen vor der genannten ab.</li>
+ *   <li>{@code retire}: geplantes Ende älterer Versionen, siehe {@link RetirePlan}.</li>
  *   <li>Alles andere bleibt, wie es war. Ein vergessenes Feld kann so nicht still verschwinden.</li>
  * </ul>
  *
@@ -61,7 +66,8 @@ public final class SchemaJson {
     /** Die ID ist zugleich Ordnername und Schlüssel unter {@code config.schemas}, daher keine Großbuchstaben. */
     private static final Pattern SCHEMA_ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
     private static final Set<String> VERSION_KEYS = Set.of("id", "version", "major", "fields", "removes",
-            "migration", "supportedFrom");
+            "migration", "supportedFrom", "retire");
+    private static final Set<String> RETIRE_KEYS = Set.of("olderThan", "deprecatedFrom", "readOnlyFrom", "goneFrom");
     private static final Set<String> NESTED_KEYS = Set.of("name", "type", "required", "default");
     private static final Set<String> FIELD_KEYS = Set.of("name", "type", "required", "default", "derived",
             "materializeDefault", "replaces", "down", "downPattern", "downRule", "creatableFromOlder",
@@ -137,12 +143,81 @@ public final class SchemaJson {
             versions.add(new SchemaVersion(version, reader.bool(definition, "major", false, "v" + version),
                     fields.stream().map(Declared::declaration).toList(),
                     reader.migration(definition, "v" + version + ".migration"),
-                    reader.integer(definition, "supportedFrom", "v" + version)));
+                    reader.integer(definition, "supportedFrom", "v" + version),
+                    reader.retire(definition, "v" + version + ".retire")));
         }
         if (!reader.errors.isEmpty()) {
             throw new SchemaDefinitionException(reader.errors);
         }
         return versions;
+    }
+
+    /**
+     * Bereitet eine Definition vor, die gerade hochgeladen wird. Fehlt bei {@code retire} der Beginn der Ankündigung,
+     * gilt der jetzige Zeitpunkt. In der Datei muss er stehen, weil nach einem Neustart niemand mehr wüsste, wann die
+     * Version online ging.
+     *
+     * @throws SchemaDefinitionException wenn ein Ende schon vorbei ist; in einer Datei, die beim Start geladen wird, ist
+     *                                   das dagegen normal
+     */
+    public static ObjectNode forUpload(ObjectNode definition, Instant now) {
+        ObjectNode result = definition.deepCopy();
+        if (!(result.get("retire") instanceof ObjectNode retire)) {
+            return result;
+        }
+        SchemaJson reader = new SchemaJson(); // Formatfehler meldet später toVersions
+        List<String> overdue = new ArrayList<>();
+        for (String key : List.of("readOnlyFrom", "goneFrom")) {
+            Instant end = reader.instant(retire, key, "retire");
+            if (end != null && !end.isAfter(now)) {
+                overdue.add("v" + versionOf(definition) + ".retire." + key + ": " + end
+                        + " ist schon vorbei. Sofort abschalten geht mit supportedFrom");
+            }
+        }
+        if (!overdue.isEmpty()) {
+            throw new SchemaDefinitionException(overdue);
+        }
+        if (!retire.has("deprecatedFrom")) {
+            retire.put("deprecatedFrom", now.truncatedTo(ChronoUnit.SECONDS).toString());
+        }
+        return result;
+    }
+
+    private RetirePlan retire(ObjectNode definition, String at) {
+        JsonNode json = definition.get("retire");
+        if (json == null) {
+            return null;
+        }
+        if (!json.isObject()) {
+            errors.add(at + ": Objekt mit olderThan und Zeitpunkten erwartet");
+            return null;
+        }
+        checkKeys(json, RETIRE_KEYS, at);
+        int before = errors.size();
+        Integer olderThan = integer(json, "olderThan", at);
+        if (olderThan == null && errors.size() == before) {
+            errors.add(at + ".olderThan fehlt: betroffen sind alle Versionen vor der genannten");
+        }
+        Instant deprecatedFrom = instant(json, "deprecatedFrom", at);
+        if (!json.has("deprecatedFrom")) {
+            errors.add(at + ".deprecatedFrom fehlt. Nur bei POST /schemas trägt der Server den Zeitpunkt selbst ein");
+        }
+        RetirePlan plan = olderThan == null ? null : new RetirePlan(olderThan, deprecatedFrom,
+                instant(json, "readOnlyFrom", at), instant(json, "goneFrom", at));
+        return errors.size() == before ? plan : null;
+    }
+
+    private Instant instant(JsonNode node, String key, String at) {
+        JsonNode value = node.get(key);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(value.asText());
+        } catch (DateTimeParseException e) {
+            errors.add(at + "." + key + ": Zeitpunkt wie \"2027-05-01T00:00:00Z\" erwartet, war " + value);
+            return null;
+        }
     }
 
     private List<Declared> next(List<Declared> previous, ObjectNode definition, int version) {

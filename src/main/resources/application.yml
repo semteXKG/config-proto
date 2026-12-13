@@ -8,4 +8,4 @@ config:
         1:
           status: DEPRECATED  # SUPPORTED | DEPRECATED | READ_ONLY | GONE
           deprecation: "2026-06-01T00:00:00Z"
-          sunset: "2027-06-30T00:00:00Z"
+          sunset: "2027-06-30T00:00:00Z"   # ab dann von selbst GONE; read-only-from geht ebenso

@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -95,6 +96,12 @@ public class ApiExceptionHandler {
     @ExceptionHandler(BadRequestException.class)
     ResponseEntity<JsonNode> badRequest(BadRequestException e) {
         return ResponseEntity.badRequest().body(body("bad-request", e.getMessage()));
+    }
+
+    /** Sonst antwortet Spring selbst, ohne {@code error} und ohne {@link LifecycleHeaders}. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    ResponseEntity<JsonNode> unreadable(HttpMessageNotReadableException e) {
+        return ResponseEntity.badRequest().body(body("bad-request", "Body fehlt oder ist kein gültiges JSON"));
     }
 
     static ObjectNode body(String error, String message) {

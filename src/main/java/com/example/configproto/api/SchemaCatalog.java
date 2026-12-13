@@ -14,7 +14,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -44,14 +46,16 @@ public class SchemaCatalog {
     private final SchemaDirectory directory;
     private final List<SchemaMigration> migrations;
     private final Map<String, ConfigProperties.SchemaSettings> settings;
+    private final Clock clock;
     /** Wird nie verändert, nur ersetzt. */
     private volatile SortedMap<String, Schema> schemas;
 
     /** @param migrations eigene Migrationen (Beans) für Schritte, die das JSON-Format nicht ausdrücken kann */
-    public SchemaCatalog(ConfigProperties properties, List<SchemaMigration> migrations) {
+    public SchemaCatalog(ConfigProperties properties, List<SchemaMigration> migrations, Clock clock) {
         this.directory = new SchemaDirectory(Path.of(properties.schemaDir()));
         this.migrations = List.copyOf(migrations);
         this.settings = properties.schemas();
+        this.clock = clock;
         this.schemas = loadAll();
     }
 
@@ -89,7 +93,8 @@ public class SchemaCatalog {
     }
 
     /** Geprüfter Stand eines Schemas mit einer Version mehr, bei neuer ID mit der ersten. Ändert noch nichts. */
-    Schema with(ObjectNode definition) {
+    Schema with(ObjectNode uploaded) {
+        ObjectNode definition = SchemaJson.forUpload(uploaded, clock.instant());
         String id = SchemaJson.idOf(definition);
         int version = SchemaJson.versionOf(definition);
         Schema known = schemas.get(id);
@@ -139,20 +144,38 @@ public class SchemaCatalog {
         List<Migration> own = migrations.stream().filter(m -> m.schema().equals(id))
                 .map(SchemaMigration::migration).toList();
         SchemaRegistry registry = new SchemaRegistry(SchemaJson.toVersions(definitions), own);
-        return new Schema(id, List.copyOf(definitions), registry, new WritePipeline(registry),
-                new VersionLifecycle(registry, policies(id)));
+        Map<Integer, VersionPolicy> policies = policies(id);
+        VersionLifecycle lifecycle = new VersionLifecycle(registry, policies, clock);
+        policies.forEach((version, policy) -> {
+            // Das Datum darf auch aus retire stammen, z.B. wenn hier nur sunset verschoben wird.
+            if (policy.needsAnnouncement() && lifecycle.policy(version).deprecation() == null) {
+                throw new IllegalArgumentException("v" + version + " braucht deprecation, sonst erfahren Clients nicht, "
+                        + "seit wann die Version veraltet ist");
+            }
+        });
+        return new Schema(id, List.copyOf(definitions), registry, new WritePipeline(registry), lifecycle);
     }
 
     private Map<Integer, VersionPolicy> policies(String id) {
         Map<Integer, VersionPolicy> policies = new HashMap<>();
         if (settings.containsKey(id)) {
-            settings.get(id).versions().forEach((version, s) -> policies.put(version,
-                    new VersionPolicy(s.status(), instant(s.deprecation()), instant(s.sunset()))));
+            settings.get(id).versions().forEach((version, s) -> policies.put(version, new VersionPolicy(s.status(),
+                    instant(s.deprecation()), instant(s.readOnlyFrom()), instant(s.sunset()))));
         }
+        policies.forEach((version, policy) -> {
+            if (!policy.isInOrder()) {
+                throw new IllegalArgumentException("v" + version
+                        + ": die Reihenfolge muss deprecation, read-only-from, sunset sein");
+            }
+        });
         return policies;
     }
 
     private static Instant instant(String value) {
-        return value == null || value.isBlank() ? null : Instant.parse(value);
+        try {
+            return value == null || value.isBlank() ? null : Instant.parse(value);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("Zeitpunkt wie 2027-05-01T00:00:00Z erwartet, war " + value, e);
+        }
     }
 }

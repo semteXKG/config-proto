@@ -316,7 +316,7 @@ class WriteScenariosTest {
     @DisplayName("10: Write in Version mit Status READ_ONLY → 410 (VersionGoneException)")
     void scenario10_readOnlyVersionRejectsWrites() {
         VersionLifecycle lifecycle = new VersionLifecycle(registry,
-                Map.of(1, new VersionPolicy(VersionStatus.READ_ONLY, null, null)));
+                Map.of(1, VersionPolicy.of(VersionStatus.READ_ONLY)));
 
         lifecycle.checkReadable(1);
         assertThatThrownBy(() -> lifecycle.checkWritable(1))

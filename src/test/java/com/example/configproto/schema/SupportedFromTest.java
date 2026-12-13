@@ -65,7 +65,7 @@ class SupportedFromTest {
 
         // gilt auch, wenn die Betriebskonfiguration die Version noch milder einstuft
         for (Map<Integer, VersionPolicy> policies : List.of(Map.<Integer, VersionPolicy>of(),
-                Map.of(1, new VersionPolicy(VersionStatus.DEPRECATED, null, null)))) {
+                Map.of(1, VersionPolicy.of(VersionStatus.DEPRECATED)))) {
             VersionLifecycle lifecycle = new VersionLifecycle(r, policies);
             assertThat(lifecycle.policy(1).status()).isEqualTo(VersionStatus.GONE);
             assertThatThrownBy(() -> lifecycle.checkReadable(1)).isInstanceOf(VersionGoneException.class);

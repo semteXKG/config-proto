@@ -17,7 +17,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** Szenario 10: Writes in einer READ_ONLY-Version werden mit 410 abgelehnt, Lesen geht weiter. */
-@SpringBootTest(properties = {"config.schemas.sensor.versions.2.status=READ_ONLY", "config.schemas.sensor.versions.1.status=GONE"})
+@SpringBootTest(properties = {"config.schemas.sensor.versions.2.status=READ_ONLY",
+        "config.schemas.sensor.versions.2.deprecation=2026-01-01T00:00:00Z", "config.schemas.sensor.versions.1.status=GONE"})
 @AutoConfigureMockMvc
 class ReadOnlyVersionApiTest {
 

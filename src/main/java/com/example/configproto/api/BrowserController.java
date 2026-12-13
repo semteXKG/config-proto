@@ -12,6 +12,7 @@ import com.example.configproto.engine.MigrationSteps;
 import com.example.configproto.engine.Op;
 import com.example.configproto.engine.SchemaRegistry;
 import com.example.configproto.engine.SchemaVersion;
+import com.example.configproto.engine.VersionPolicy;
 import com.example.configproto.engine.WritePipeline;
 import com.example.configproto.store.ConfigNotFoundException;
 import com.example.configproto.store.InMemoryConfigStore;
@@ -57,11 +58,13 @@ public class BrowserController {
         ObjectNode out = Json.object().put("id", schema.id());
         ArrayNode versions = out.putArray("versions");
         for (SchemaVersion v : registry.versions()) {
+            VersionPolicy policy = schema.lifecycle().policy(v.number());
             ObjectNode entry = versions.addObject()
                     .put("version", v.number())
                     .put("major", v.major())
                     .put("latest", v.number() == registry.latestVersion())
-                    .put("status", schema.lifecycle().policy(v.number()).status().name());
+                    .put("status", policy.status().name());
+            SchemaController.putDates(entry, policy);
             ArrayNode fields = entry.putArray("fields");
             v.fields().forEach(f -> fields.add(describe(f, v.number(), registry)));
         }

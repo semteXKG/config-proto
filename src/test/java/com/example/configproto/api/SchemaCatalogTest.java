@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -31,12 +32,17 @@ class SchemaCatalogTest {
 
     private SchemaCatalog catalog(Map<String, ConfigProperties.SchemaSettings> settings, SchemaMigration... migrations) {
         return new SchemaCatalog(new ConfigProperties(ConflictPolicy.REJECT, 50, dir.toString(), settings),
-                List.of(migrations));
+                List.of(migrations), Clock.systemUTC());
     }
 
     private static Map<String, ConfigProperties.SchemaSettings> readOnly(String schema, int version) {
-        return Map.of(schema, new ConfigProperties.SchemaSettings(
-                Map.of(version, new ConfigProperties.VersionSettings(VersionStatus.READ_ONLY, null, null))));
+        return settings(schema, version, VersionStatus.READ_ONLY, "2026-01-01T00:00:00Z", null, null);
+    }
+
+    private static Map<String, ConfigProperties.SchemaSettings> settings(String schema, int version, VersionStatus status,
+                                                                         String deprecation, String readOnlyFrom, String sunset) {
+        return Map.of(schema, new ConfigProperties.SchemaSettings(Map.of(version,
+                new ConfigProperties.VersionSettings(status, deprecation, readOnlyFrom, sunset))));
     }
 
     private static Migration portToText() {
@@ -80,6 +86,32 @@ class SchemaCatalogTest {
 
         assertThat(catalog.find("a").orElseThrow().lifecycle().policy(1).status()).isEqualTo(VersionStatus.READ_ONLY);
         assertThat(catalog.find("b").orElseThrow().lifecycle().policy(1).status()).isEqualTo(VersionStatus.SUPPORTED);
+    }
+
+    /** Ohne Datum gäbe es keinen gültigen Deprecation-Header, und Clients erführen nichts vom Ende. */
+    @Test
+    void anEndNeedsAnAnnouncement() throws IOException {
+        schema("a", 1, "\"fields\":[]");
+        schema("a", 2, "\"fields\":[]");
+        String end = "2027-01-01T00:00:00Z";
+
+        for (Map<String, ConfigProperties.SchemaSettings> silent : List.of(
+                settings("a", 1, VersionStatus.DEPRECATED, null, null, null),
+                settings("a", 1, VersionStatus.READ_ONLY, null, null, null),
+                settings("a", 1, VersionStatus.SUPPORTED, null, null, end),
+                settings("a", 1, VersionStatus.SUPPORTED, null, end, null))) {
+            assertThatThrownBy(() -> catalog(silent)).isInstanceOf(SchemaDefinitionException.class)
+                    .hasMessageContaining("config.schemas.a").hasMessageContaining("deprecation");
+        }
+        assertThatThrownBy(() -> catalog(settings("a", 1, VersionStatus.SUPPORTED, end, "2028-01-01T00:00:00Z", "2027-06-01T00:00:00Z")))
+                .hasMessageContaining("Reihenfolge");
+        assertThatThrownBy(() -> catalog(settings("a", 1, VersionStatus.SUPPORTED, "1.1.2027", null, null)))
+                .isInstanceOf(SchemaDefinitionException.class).hasMessageContaining("1.1.2027");
+        assertThat(catalog(settings("a", 1, VersionStatus.GONE, null, null, null)).all()).hasSize(1);
+
+        // Wer nur das Ende aus einem Plan verschiebt, muss den Beginn nicht wiederholen.
+        schema("a", 3, "\"fields\":[],\"retire\":{\"olderThan\":3,\"deprecatedFrom\":\"2026-01-01T00:00:00Z\"}");
+        assertThat(catalog(settings("a", 1, VersionStatus.SUPPORTED, null, null, end)).all()).hasSize(1);
     }
 
     @Test

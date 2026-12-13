@@ -39,7 +39,8 @@ curl -X POST http://localhost:8080/configs -H "Config-Schema: sensor" -H "Config
 | `Config-Schema` | nötig; fehlt er oder ist die ID unbekannt → 400 | darf fehlen; nennt er ein anderes Schema als das der Config → 400 |
 | `Config-Schema-Version` | fehlt er, gilt die neueste Version des Schemas | ebenso |
 
-Jede Antwort auf `/configs` nennt beide Header.
+Jede Antwort auf `/configs` nennt beide Header, auch Fehler, soweit Schema und Version bekannt sind. Dazu kommt, wie es um
+die Version steht, siehe [Was Clients vom Ende erfahren](#was-clients-vom-ende-erfahren).
 
 | Aufruf | Ergebnis |
 |---|---|
@@ -136,7 +137,8 @@ Eigenschaften erhalten, `null` entfernt eine. Die Definitionen liefert
 `GET /schemas/{id}/versions/{version}`.
 
 **Version:** `id` (Schema, zu dem sie gehört), `version`, `fields`, `removes` (Namen ersatzlos entfallender Felder, nur mit `major`), `migration` (siehe
-unten), `supportedFrom` (älteste weiter unterstützte Version, siehe [Breaking Changes](#breaking-changes)), `major` (Standard:
+unten), `supportedFrom` (älteste weiter unterstützte Version, siehe [Breaking Changes](#breaking-changes)), `retire` (geplantes Ende
+älterer Versionen, siehe [unten](#alte-versionen-planmäßig-beenden)), `major` (Standard:
 `false`). Unbekannte Eigenschaften sind Fehler, damit Tippfehler auffallen.
 
 **Feld:**
@@ -280,12 +282,50 @@ Oder die alten Versionen enden:
 
 Alle Versionen vor `supportedFrom` sind sofort `GONE`, Lesen und Schreiben ergeben 410. Das geht auch ohne entferntes Feld,
 braucht immer `major`, gilt für alle späteren Versionen weiter und lässt sich nicht zurücknehmen. Es hat Vorrang vor dem
-Status unter `config.schemas`. Für einen sanften Übergang die alten Versionen dort vorher auf `DEPRECATED` mit `sunset`
-setzen.
+Status unter `config.schemas`. Für einen sanften Übergang das Ende vorher mit `retire` ankündigen.
 
 - `removes` löscht die Werte sofort aus allen Configs und ihrer Historie.
 - Geprüft werden nur Felder, die ganz entfallen. Wird ein Pflichtfeld **optional**, kann es in einzelnen Configs fehlen;
   alte Clients lesen diese dann ohne das Feld.
+
+### Alte Versionen planmäßig beenden
+
+Mit `retire` legt eine neue Version fest, wann ältere enden. Sobald sie hochgeladen ist, läuft die Frist:
+
+```json
+{ "id": "sensor", "version": 4, "fields": [],
+  "retire": { "olderThan": 4, "readOnlyFrom": "2027-03-01T00:00:00Z", "goneFrom": "2027-05-01T00:00:00Z" } }
+```
+
+| Eigenschaft | Wirkung auf alle Versionen vor `olderThan` |
+|---|---|
+| `deprecatedFrom` | ab dann `DEPRECATED`: alles geht, jede Antwort kündigt das Ende an. Fehlt es bei `POST /schemas`, trägt der Server den Zeitpunkt des Hochladens ein; in einer Datei muss es stehen |
+| `readOnlyFrom` | ab dann `READ_ONLY`: Lesen geht, Schreiben ergibt 410. Darf fehlen |
+| `goneFrom` | ab dann `GONE`: auch Lesen ergibt 410. Darf fehlen, solange das Ende offen ist |
+
+- **Kein Hintergrundjob:** Der Status ergibt sich bei jedem Aufruf aus Uhrzeit und Datum.
+- **Verschieben ohne Neustart:** Eine weitere Version mit neuem `retire` hochladen. Betreffen mehrere Pläne eine Version, gilt
+  der neueste, auch wenn sie nach dem alten schon abgeschaltet war. Nur der Beginn der Ankündigung bleibt der früheste.
+- **Verschieben im Betrieb:** Zeitpunkte unter `config.schemas` gehen dem Plan vor, einzeln je Version und Zeitpunkt.
+  Das braucht einen Neustart.
+- **Endgültig ist nur `supportedFrom`.** Solange eine Version bloß geplant endet, muss die neueste in sie umrechenbar
+  bleiben. Ein Pflichtfeld entfällt also erst in einer späteren Version, zusammen mit `supportedFrom`.
+- Liegt `readOnlyFrom` oder `goneFrom` beim Hochladen schon in der Vergangenheit, wird die Version abgelehnt (422). Ein
+  Tippfehler im Jahr würde sonst alle alten Clients sofort aussperren.
+
+### Was Clients vom Ende erfahren
+
+| Header | Wann | Inhalt |
+|---|---|---|
+| `Config-Schema-Status` | immer | `SUPPORTED`, `DEPRECATED`, `READ_ONLY` oder `GONE` für die Version des Clients |
+| `Config-Schema-Latest` | immer | neueste Version des Schemas |
+| `Deprecation` | ab `DEPRECATED` | seit wann, z.B. `@1799056800` (RFC 9745) |
+| `Config-Schema-Read-Only-From` | ab `DEPRECATED`, falls geplant | ab wann Schreiben endet, z.B. `2027-03-01T00:00:00Z` |
+| `Sunset` | ab `DEPRECATED`, falls geplant | ab wann auch Lesen endet, z.B. `Sat, 01 May 2027 00:00:00 GMT` (RFC 8594) |
+| `Link` | ab `DEPRECATED` | `</schemas/sensor>; rel="deprecation"`, die Übersicht aller Versionen mit Status und Zeitpunkten |
+
+Ein 410 und jede Antwort auf eine unbekannte Version nennen im Body zusätzlich `latestVersion` und `supportedVersions`
+(alle, in denen gerade gelesen und geschrieben werden kann).
 
 ### Regeln für neue Versionen
 
@@ -351,3 +391,7 @@ config:
       versions:
         1: { status: DEPRECATED, deprecation: "2026-06-01T00:00:00Z", sunset: "2027-06-30T00:00:00Z" }
 ```
+
+`status` gilt mindestens. `deprecation`, `read-only-from` und `sunset` wirken von selbst, sobald sie erreicht sind: v1 ist
+also ab dem 30.06.2027 `GONE`. Wer ein Ende oder `DEPRECATED` bzw. `READ_ONLY` einträgt, muss auch `deprecation` angeben (hier
+oder in `retire`), sonst startet die App nicht. Die neueste Version kann kein Ende haben.

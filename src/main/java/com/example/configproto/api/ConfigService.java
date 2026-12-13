@@ -41,8 +41,11 @@ public class ConfigService {
     public record Client(String schema, Integer version) {
     }
 
-    /** @param versionPolicy Status der Version, in der geantwortet wird */
-    public record Result(String id, String schema, int version, VersionPolicy versionPolicy, long revision,
+    /**
+     * @param versionPolicy Status der Version, in der geantwortet wird
+     * @param latestVersion neueste Version des Schemas
+     */
+    public record Result(String id, String schema, int version, VersionPolicy versionPolicy, int latestVersion, long revision,
                          JsonNode body, boolean noOp, ConflictPolicy policy, List<Conflict> resolvedConflicts) {
     }
 
@@ -123,6 +126,16 @@ public class ConfigService {
         return Context.of(schema, client);
     }
 
+    /** @param id ID eines Schemas oder {@code null} */
+    Optional<Schema> findSchema(String id) {
+        return Optional.ofNullable(id).map(String::trim).flatMap(schemas::find);
+    }
+
+    /** Wie {@link #schemaOf}, aber leer, wenn es die Config nicht gibt. */
+    Optional<Schema> findSchemaOf(String configId) {
+        return store.schemaOf(configId).flatMap(schemas::find);
+    }
+
     /** Aktueller Stand des Schemas, zu dem die Config gehört. */
     Schema schemaOf(String id) {
         String schema = store.schemaOf(id).orElseThrow(() -> new ConfigNotFoundException(id));
@@ -190,7 +203,8 @@ public class ConfigService {
     private Result result(String id, Revision revision, Context context, boolean noOp, List<Conflict> resolved) {
         Schema schema = context.schema();
         int k = context.version();
-        return new Result(id, schema.id(), k, schema.lifecycle().policy(k), revision.number(),
+        return new Result(id, schema.id(), k, schema.lifecycle().policy(k),
+                schema.registry().latestVersion(), revision.number(),
                 schema.pipeline().view(revision.document(), k), noOp, policy, resolved);
     }
 

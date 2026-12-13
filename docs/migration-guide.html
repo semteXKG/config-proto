@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema migration guide · config-proto</title>
+<style>
+:root {
+    color-scheme: light dark;
+    --bg: #f5f7f9; --surface: #ffffff; --line: #d8dee5; --text: #18212b; --muted: #566473;
+    --accent: #1559b5; --accent-soft: #e4edfa;
+    --ok: #1c6b3c; --ok-soft: #e0f2e6; --warn: #8a4308; --warn-soft: #fdeeda; --bad: #a8221b; --bad-soft: #fbe4e2;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #12171d; --surface: #1a2129; --line: #323d49; --text: #e5eaf0; --muted: #9aa7b5;
+        --accent: #8ab8ff; --accent-soft: #22344d;
+        --ok: #83d3a2; --ok-soft: #1b3527; --warn: #f0b071; --warn-soft: #3d2c19; --bad: #ff9c94; --bad-soft: #432321;
+    }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.6 system-ui, "Segoe UI", sans-serif; }
+.page { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 3rem; max-width: 78rem; margin: 0 auto; padding: 2.5rem 1.5rem 5rem; }
+nav { position: sticky; top: 2.5rem; align-self: start; max-height: calc(100vh - 4rem); overflow-y: auto; font-size: 0.9375rem; }
+nav strong { display: block; padding: 0 0.75rem 0.5rem; }
+nav a { display: block; padding: 0.3rem 0.75rem; border-radius: 0.375rem; color: var(--muted); text-decoration: none; }
+nav a:hover { background: var(--accent-soft); color: var(--accent); }
+h1 { margin: 0 0 0.75rem; font-size: 2rem; line-height: 1.2; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { margin: 3.5rem 0 0.75rem; font-size: 1.4375rem; line-height: 1.3; text-wrap: balance; }
+h3 { margin: 2rem 0 0.4rem; font-size: 1.0625rem; line-height: 1.4; }
+p, li { max-width: 70ch; }
+p { margin: 0 0 0.9rem; }
+ul, ol { margin: 0 0 1rem; padding-left: 1.35rem; }
+li { margin-bottom: 0.35rem; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, pre { font-family: var(--mono); font-size: 0.875em; }
+p code, li code, td code, dd code { padding: 0.08em 0.3em; border-radius: 0.25rem; background: var(--accent-soft); overflow-wrap: anywhere; }
+pre { margin: 0 0 1.1rem; padding: 0.9rem 1.1rem; overflow-x: auto; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); line-height: 1.55; }
+.lead { font-size: 1.0938rem; color: var(--muted); }
+.answers { margin: 1.75rem 0 0; border: 1px solid var(--line); border-radius: 0.625rem; background: var(--surface); }
+.answers div { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1.25rem; padding: 0.9rem 1.15rem; }
+.answers div + div { border-top: 1px solid var(--line); }
+.answers dt { font-weight: 600; }
+.answers dd { margin: 0; max-width: 66ch; }
+.scroll { overflow-x: auto; margin: 0 0 1.25rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); }
+table { width: 100%; min-width: 44rem; border-collapse: collapse; font-size: 0.9375rem; line-height: 1.5; }
+th, td { padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; border-top: 1px solid var(--line); }
+thead th { border-top: 0; color: var(--muted); font-size: 0.875rem; font-weight: 600; }
+tbody th { font-weight: 600; }
+tr.group th { padding-top: 0.8rem; font-size: 0.9375rem; }
+tr.ok th { background: var(--ok-soft); color: var(--ok); }
+tr.warn th { background: var(--warn-soft); color: var(--warn); }
+tr.bad th { background: var(--bad-soft); color: var(--bad); }
+.tag { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 0.3rem; font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.tag.bad { background: var(--bad-soft); color: var(--bad); }
+.proposal { margin: 0 0 1.25rem; padding: 0.8rem 1.1rem; border: 1px dashed var(--accent); border-radius: 0.5rem; }
+.proposal p { margin: 0; }
+.phases { display: grid; grid-template-columns: repeat(4, minmax(9.5rem, 1fr)); margin: 0; padding: 0; list-style: none; font-size: 0.9375rem; line-height: 1.5; }
+.phases li { margin: 0; padding: 0.8rem 0.9rem 1rem; border-top: 0.375rem solid var(--ok); }
+.phases li + li { border-left: 1px solid var(--line); }
+.phases li:nth-child(2), .phases li:nth-child(3) { border-top-color: var(--warn); }
+.phases li:nth-child(4) { border-top-color: var(--bad); }
+.phases b, .phases span { display: block; }
+.phases span { color: var(--muted); font-size: 0.875rem; margin-bottom: 0.4rem; }
+footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9375rem; }
+@media (max-width: 60rem) {
+    .page { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; padding-top: 1.5rem; }
+    nav { position: static; max-height: none; }
+    .answers div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+}
+@media print { nav { display: none; } .page { display: block; max-width: none; } .scroll, pre { overflow: visible; } table { min-width: 0; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav aria-label="Contents">
+    <strong>Contents</strong>
+    <a href="#basics">How migration works</a>
+    <a href="#changes">Every change at a glance</a>
+    <a href="#traps">Accepted, but breaks later</a>
+    <a href="#impossible">What is not possible</a>
+    <a href="#recipe">Recipe for a breaking change</a>
+    <a href="#disable">Switching things off</a>
+    <a href="#auto">Going dark automatically</a>
+    <a href="#rest">Telling REST clients</a>
+    <a href="#next">What to build next</a>
+</nav>
+
+<main>
+<h1>Schema migration guide</h1>
+<p class="lead">What config-proto can migrate, what breaks old clients and how to avoid it, and how to retire old versions without surprising anyone.</p>
+
+<dl class="answers">
+    <div><dt>What works?</dt><dd>Most changes. Adding, renaming, merging, splitting and converting fields all work while old clients keep reading and writing. If a value cannot be converted, the server refuses the request instead of losing data.</dd></div>
+    <div><dt>What breaks?</dt><dd>Removing a required field, and changing what a field means. <a href="#traps">Four more cases</a> are dangerous because the server accepts them without a warning.</dd></div>
+    <div><dt>Can I disable configs?</dt><dd>You can switch off a schema <em>version</em>. You cannot yet switch off a single config or freeze a whole schema.</dd></div>
+    <div><dt>Can old versions go dark when a new one goes online?</dt><dd>Yes. With <code>retire</code> the new version carries the end dates of the old ones, so they go dark <a href="#auto">step by step</a>. With <code>supportedFrom</code> they end at once.</dd></div>
+    <div><dt>How do clients find out?</dt><dd>Through response headers: the state of their version, since when it is deprecated, and when writing and reading end. Every response carries them, <a href="#rest">including errors</a>.</dd></div>
+</dl>
+
+<h2 id="basics">How migration works</h2>
+<ul>
+    <li><strong>Stored once, in the newest version.</strong> When you upload v4, every config of that schema is converted to v4 immediately, including its history.</li>
+    <li><strong>Read in the client's version.</strong> A client sends <code>Config-Schema-Version: 1</code> and gets the config converted back to v1.</li>
+    <li><strong>Written as a difference.</strong> The server works out what the client changed and applies only that. Fields the client has never heard of stay untouched.</li>
+    <li><strong>Refused rather than lost.</strong> After each write the server checks that the client would read back exactly what it sent. If not, it answers 422 and stores nothing.</li>
+</ul>
+<p>An upload is all or nothing. If any current config would lose a value, the new version is rejected with a list of the affected configs, and nothing changes.</p>
+
+<h2 id="changes">Every change at a glance</h2>
+<p>“Old client” means a client that still uses the version from before the change.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Change</th><th scope="col">What you write in the new version</th><th scope="col">What an old client notices</th></tr></thead>
+<tbody>
+<tr class="group ok"><th colspan="3" scope="rowgroup">Works: old clients notice nothing</th></tr>
+<tr><th scope="row">Add an optional field</th><td>Just the field</td><td>Does not see it. Its writes keep the value.</td></tr>
+<tr><th scope="row">Add a required field with a default</th><td><code>"required": true, "default": …</code></td><td>Nothing. It can still create configs.</td></tr>
+<tr><th scope="row">Rename a field</th><td><code>"replaces": ["old"], "down": "map"</code></td><td>Keeps reading and writing the old name.</td></tr>
+<tr><th scope="row">Make an optional field required</th><td><code>"required": true</code> plus a <code>default</code></td><td>Nothing. Without a default, the upload is rejected.</td></tr>
+
+<tr class="group warn"><th colspan="3" scope="rowgroup">Works with limits: some writes are refused with 422</th></tr>
+<tr><th scope="row">Add an enum value</th><td>The longer list. Add <code>enumDownMapping</code> only if an old value means the same.</td><td>Reads <code>UNKNOWN_MIGRATION</code>, which its code must be able to handle. Sending it back changes nothing.</td></tr>
+<tr><th scope="row">Merge or split fields</th><td><code>derived</code> + <code>downPattern</code>, or a <code>migration</code> block</td><td>Values that do not split back cleanly are refused. With “first last” merged, the first name <code>Ada B</code> is.</td></tr>
+<tr><th scope="row">Change a type</th><td><code>migration</code> in both directions</td><td>Text to number: <code>"90"</code> works; <code>"abc"</code> and <code>"090"</code> are refused. The upload is rejected until all stored values fit.</td></tr>
+<tr><th scope="row">Change a unit</th><td><code>migration</code> with <code>scale</code></td><td>Milliseconds to seconds: 5000 works, 5500 is refused.</td></tr>
+<tr><th scope="row">Add a field inside an object or list</th><td><code>migration</code> in both directions, <code>"down": "lossy"</code>, <code>"major": true</code></td><td>Can edit the parts it sees and add list items. Cannot delete an object or item that holds data it cannot see.</td></tr>
+<tr><th scope="row">Add a field computed from others</th><td><code>"derived": "{name}!"</code></td><td>Nothing, until somebody sets the computed field by hand. After that, the old client can no longer change <code>name</code>.</td></tr>
+<tr><th scope="row">Add a required field without a default</th><td><code>"creatableFromOlder": false</code>, and fill existing configs in <code>migration.up</code></td><td>Can edit configs but not create new ones.</td></tr>
+<tr><th scope="row">Remove an enum value</th><td>Change the configs that use it first, then shorten the list and add <code>enumUpMapping</code></td><td>Sending the removed value is refused.</td></tr>
+<tr><th scope="row">Remove an optional field</th><td><code>"removes": ["x"], "major": true</code></td><td>The field is missing, and setting it is refused. Stored values are deleted at once, including the history.</td></tr>
+
+<tr class="group bad"><th colspan="3" scope="rowgroup">Breaks: you have to decide what happens to old clients</th></tr>
+<tr><th scope="row">Remove a required field</th><td>Either a replacement value in <code>migration.down</code>, or <code>supportedFrom</code> to end old versions. Without one of them the upload is rejected.</td><td>With a replacement: reads that value and can edit other fields, but cannot create configs. With <code>supportedFrom</code>: 410 on everything.</td></tr>
+<tr><th scope="row">Change what a field means</th><td>A new field with a new name, or a new schema with its own ID</td><td>The server cannot detect this. Reusing the old name gives old clients wrong values without any error.</td></tr>
+</tbody></table></div>
+<p>The server needs <code>"major": true</code> for changes that lose information. It is only a safety catch so this cannot happen by accident. It does not warn clients or change how they are treated.</p>
+
+<h2 id="traps">Accepted, but breaks later</h2>
+<p>The upload succeeds in all four cases. The problem only shows up later, at a client.</p>
+
+<h3>1. A new value in an enum inside an object or list</h3>
+<p><span class="tag bad">Old clients cannot read the config at all</span></p>
+<p><code>UNKNOWN_MIGRATION</code> only works for enums at the top level. If the migration simply copies the object, everything looks fine until someone stores the new value. From then on an old client gets 422 for the whole config, even when reading.</p>
+<p><strong>Workaround:</strong> map the new value to an old one in <code>migration.down</code>. The old client then sees <code>b</code> and can edit everything else, but not replace the hidden <code>c</code>.</p>
+<pre><code>"down": [ { "set": "o", "expr": "o.{'m': m = 'c' ? 'b' : m}" } ]</code></pre>
+
+<h3>2. A changed default</h3>
+<p><span class="tag bad">Two clients see different values for the same config</span></p>
+<p>Defaults are filled in when reading and normally not stored. If v1 says 5000 and v2 says 1000, a config without its own value shows 5000 to v1 clients and 1000 to v2 clients. If the v1 client saves 5000, the server sees no change. If it saves 1000, it gets a 422.</p>
+<p><strong>Workaround:</strong> take two versions. The first writes the old default into every config, the second changes it. Existing configs then stay at 5000 for everyone. A config created later through v1 without a value still has the problem.</p>
+<pre><code>v2:  { "name": "t", "materializeDefault": true }
+v3:  { "name": "t", "default": 1000, "materializeDefault": false }</code></pre>
+
+<h3>3. A required field becomes optional</h3>
+<p><span class="tag bad">Old clients get incomplete configs and cannot save them</span></p>
+<p>As soon as a new client clears the field, old clients read a config without a field they were promised. Every write that does not set it again fails with 422.</p>
+<p><strong>Workaround:</strong> give the field a stored default, so that there is always a value.</p>
+<pre><code>{ "name": "name", "required": false, "default": "(no name)", "materializeDefault": true }</code></pre>
+
+<h3>4. Clients that do not send a version</h3>
+<p><span class="tag bad">They switch to the new schema the moment you upload it</span></p>
+<p>Without <code>Config-Schema-Version</code> the server assumes the newest version. After renaming <code>name</code> to <code>title</code>, such a client suddenly reads <code>title</code>, and its next write of <code>name</code> fails with 422.</p>
+<p><strong>Workaround:</strong> every client sends the header, always. It would be safer if the server required it.</p>
+
+<h2 id="impossible">What is not possible</h2>
+<ul>
+    <li><strong>Undoing or editing a published version.</strong> Versions never change. To go back, publish another version that reverses the change; renaming back this way works. Removed values do not come back.</li>
+    <li><strong>Moving a config to another schema.</strong> Create a new config and copy the values yourself.</li>
+    <li><strong>Yes/no and decimal fields.</strong> There are only text, whole numbers, enums, objects and lists. Use an enum such as <code>ON</code> / <code>OFF</code>.</li>
+    <li><strong>Editing lists without IDs once they hold hidden data.</strong> Without an <code>id</code> in each item, the server cannot match old and new items and refuses the whole list. Give list items an <code>id</code> from the start.</li>
+    <li><strong>Noticing a changed order.</strong> Reordering a list with IDs is not stored.</li>
+</ul>
+
+<h2 id="recipe">Recipe for a breaking change</h2>
+<p>Never remove something in the same version that introduces its replacement. This example replaces the required field <code>name</code> with <code>serial</code>.</p>
+<ol>
+    <li><strong>Add the new field and loosen the old one.</strong> Nobody breaks, and new clients no longer need <code>name</code>.
+<pre><code>{ "id": "device", "version": 2,
+  "fields": [
+    { "name": "serial", "type": "string" },
+    { "name": "name", "required": false, "default": "(no name)", "materializeDefault": true } ] }</code></pre></li>
+    <li><strong>Announce the end of v1</strong> in the same file, by adding a <a href="#auto"><code>retire</code></a> block with <code>"olderThan": 2</code>. Its clients now receive the headers.</li>
+    <li><strong>Wait, and check who still uses v1.</strong> The server does not count this yet. Until it does, use the access log of a proxy in front of it, if that records the version header.</li>
+    <li><strong>Remove the old field and end v1 in one step.</strong> v2 clients keep working.
+<pre><code>{ "id": "device", "version": 3, "major": true,
+  "removes": ["name"], "supportedFrom": 2, "fields": [] }</code></pre></li>
+</ol>
+
+<h2 id="disable">Switching things off</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">You want to switch off</th><th scope="col">Today</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Old versions, on a date</th><td><span class="tag ok">Works</span></td><td>Upload a new version with a <a href="#auto"><code>retire</code></a> block. No restart needed, and you can still postpone it.</td></tr>
+<tr><th scope="row">An old version, now</th><td><span class="tag ok">Works</span></td><td>Upload a new version with <code>supportedFrom</code>. It may be empty: <code>{"id": "sensor", "version": 4, "major": true, "fields": [], "supportedFrom": 2}</code> ends only v1. No restart needed, but <strong>it cannot be undone</strong>.</td></tr>
+<tr><th scope="row">An old version, now but reversibly</th><td><span class="tag warn">Needs a restart</span></td><td>Set <code>READ_ONLY</code> or <code>GONE</code> under <code>config.schemas</code> in <code>application.yml</code>. Configs are only kept in memory, so <strong>a restart currently deletes all of them</strong>.</td></tr>
+<tr><th scope="row">A whole schema</th><td><span class="tag bad">Not possible</span></td><td>The newest version can be neither <code>READ_ONLY</code> nor <code>GONE</code>; the server then refuses to start.</td></tr>
+<tr><th scope="row">A single config</th><td><span class="tag bad">Not possible</span></td><td>There is no delete and no on/off state.</td></tr>
+</tbody></table></div>
+<p>Switching off a version never deletes configs. They are stored in the newest version and stay available to newer clients.</p>
+
+<h3>The four states of a version</h3>
+<div class="scroll"><table>
+<thead><tr><th scope="col">State</th><th scope="col">Read</th><th scope="col">Write</th><th scope="col">What the client is told</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>SUPPORTED</code></th><td>yes</td><td>yes</td><td>Only the state</td></tr>
+<tr><th scope="row"><code>DEPRECATED</code></th><td>yes</td><td>yes</td><td>State, since when, and the planned dates</td></tr>
+<tr><th scope="row"><code>READ_ONLY</code></th><td>yes</td><td>410</td><td>The same</td></tr>
+<tr><th scope="row"><code>GONE</code></th><td>410</td><td>410</td><td>State, and which versions still work</td></tr>
+</tbody></table></div>
+
+<h3>Switching off a single config</h3>
+<p>An <code>ON</code> / <code>OFF</code> field in the schema looks like the easy answer, but it is not safe: clients on older versions do not see a new field, so they would keep using a config that is switched off.</p>
+<div class="proposal"><p><strong>Proposal, not built:</strong> keep the state next to the config instead of inside it, so it applies to every version. <code>POST /configs/{id}/disable</code> and <code>/enable</code> change it. While disabled, reading and writing return 403 with <code>"error": "config-disabled"</code>. That is better than a header, because old clients would ignore a header they do not know.</p></div>
+
+<h2 id="auto">Going dark automatically</h2>
+<p>The new version carries the retirement plan for the old ones. Uploading it starts the plan.</p>
+<pre><code>{ "id": "sensor", "version": 4,
+  "fields": [ { "name": "region", "type": "string", "default": "eu" } ],
+  "retire": {
+    "olderThan":    4,
+    "readOnlyFrom": "2027-03-01T00:00:00Z",
+    "goneFrom":     "2027-05-01T00:00:00Z"
+  } }</code></pre>
+<p>For every version before v4 this means:</p>
+<div class="scroll"><ol class="phases">
+    <li><b>SUPPORTED</b><span>until v4 is uploaded</span>Everything as usual</li>
+    <li><b>DEPRECATED</b><span>from the upload</span>Everything works, and each response names the dates</li>
+    <li><b>READ_ONLY</b><span>from 1 March 2027</span>Reading works, writing returns 410</li>
+    <li><b>GONE</b><span>from 1 May 2027</span>Reading and writing return 410</li>
+</ol></div>
+<ul>
+    <li><strong>All dates are optional.</strong> Without <code>readOnlyFrom</code> that phase is skipped. Without <code>goneFrom</code> the end stays open. The server adds <code>deprecatedFrom</code> at upload; in a file that you put into the folder yourself, you have to write it.</li>
+    <li><strong>No background job.</strong> Each request compares the dates with the clock, so nothing can be missed during a restart.</li>
+    <li><strong>Postponing without a restart:</strong> upload another version with new dates. The newest plan counts, and it even brings back versions that were already dark.</li>
+    <li><strong>Postponing for one version only:</strong> dates in <code>application.yml</code> override the plan, each date on its own. In the sample setup <code>sensor</code> v1 therefore ends on 30 June 2027 whatever the plan says, but its read-only date still comes from the plan. Changing the file needs a restart.</li>
+    <li><strong>Past dates are rejected at upload.</strong> Otherwise a typo in the year would lock out every old client at once.</li>
+    <li><strong>Fields are removed later.</strong> While old versions still run, the newest one has to be able to serve them. Required fields can only go in a later version, together with <code>supportedFrom</code>, as in the <a href="#recipe">recipe</a>.</li>
+</ul>
+<p>For an immediate and final cut, use <code>"supportedFrom": 4</code> with <code>"major": true</code>. Versions before v4 answer 410 from that second, and no later plan can bring them back.</p>
+<p><strong>Still missing:</strong> the server does not count requests per version. Check who still uses an old version before its date arrives; otherwise the date is a guess.</p>
+
+<h2 id="rest">Telling REST clients</h2>
+<h3>What every response says</h3>
+<p>These headers come with every answer to <code>/configs</code>, including errors, as long as the server can tell which schema and version the request is about.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Header</th><th scope="col">Sent</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>Config-Schema-Status</code></th><td>always</td><td>State of the client's version</td></tr>
+<tr><th scope="row"><code>Config-Schema-Latest</code></th><td>always</td><td>Newest version of this schema</td></tr>
+<tr><th scope="row"><code>Deprecation</code></th><td>once deprecated</td><td>Since when, in seconds since 1970 (RFC 9745)</td></tr>
+<tr><th scope="row"><code>Config-Schema-Read-Only-From</code></th><td>once deprecated, if planned</td><td>When writing ends. There is no standard header for this.</td></tr>
+<tr><th scope="row"><code>Sunset</code></th><td>once deprecated, if planned</td><td>When reading ends too (RFC 8594)</td></tr>
+<tr><th scope="row"><code>Link</code></th><td>once deprecated</td><td>Where to find all versions with their states and dates</td></tr>
+</tbody></table></div>
+<pre><code>GET /configs/cfg-1
+Config-Schema-Version: 2
+
+HTTP/1.1 200
+Config-Schema: sensor
+Config-Schema-Latest: 4
+Config-Schema-Version: 2
+Config-Schema-Status: DEPRECATED
+Deprecation: @1799056800
+Config-Schema-Read-Only-From: 2027-03-01T00:00:00Z
+Sunset: Sat, 01 May 2027 00:00:00 GMT
+Link: &lt;/schemas/sensor&gt;; rel="deprecation"; type="application/json"</code></pre>
+<p>A client can also ask ahead, for example at startup or in its build: <code>GET /schemas/sensor</code> lists every version with its state and dates. A version that is switched off answers with what to use instead:</p>
+<pre><code>HTTP/1.1 410
+{ "error": "version-gone", "version": 2, "versionStatus": "GONE",
+  "latestVersion": 4, "supportedVersions": [4], "message": "…" }</code></pre>
+
+<h3>What the client has to do</h3>
+<p>Headers only help if someone reads them. Put this into the one place where your client makes its requests, and send the warning to your monitoring rather than only to a log file:</p>
+<pre><code>static HttpResponse&lt;String&gt; get(String url, int version) throws Exception {
+    var request = HttpRequest.newBuilder(URI.create(url))
+            .header("Config-Schema-Version", String.valueOf(version))
+            .build();
+    var response = http.send(request, BodyHandlers.ofString());
+
+    response.headers().firstValue("Deprecation").ifPresent(since -&gt;
+            System.err.println("Config schema v" + version + " is deprecated, ends "
+                    + response.headers().firstValue("Sunset").orElse("at an unknown date")));
+    if (response.statusCode() == 410) {
+        throw new IllegalStateException("This app is too old for the config server: " + response.body());
+    }
+    return response;
+}</code></pre>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Response</th><th scope="col">Meaning</th><th scope="col">What the client should do</th></tr></thead>
+<tbody>
+<tr><th scope="row">200 with <code>Deprecation</code></th><td>Works, but will end</td><td>Report it and plan the update</td></tr>
+<tr><th scope="row">410</th><td>This version is read-only, switched off or unknown</td><td>Do not retry. Keep using the last known config and ask for an update. If <code>versionStatus</code> is <code>READ_ONLY</code>, reading still works.</td></tr>
+<tr><th scope="row">422</th><td>The value is invalid, or cannot be expressed in the newest version</td><td>Do not retry. Show the entries in <code>violations</code> to the user.</td></tr>
+<tr><th scope="row">409</th><td>Someone else changed the same value</td><td>Read again, let the user decide, save again</td></tr>
+<tr><th scope="row">412</th><td>The revision in <code>If-Match</code> no longer exists</td><td>Read again, then save</td></tr>
+<tr><th scope="row">400</th><td>Unknown schema, or a version newer than the server knows</td><td>Fix the request, or update the server first</td></tr>
+</tbody></table></div>
+<p>Clients should check the <code>error</code> field, not the <code>message</code>. The messages are written for people, and in German.</p>
+
+<h3>Rules for every new client</h3>
+<ul>
+    <li>Always send <code>Config-Schema-Version</code>.</li>
+    <li>Treat <code>UNKNOWN_MIGRATION</code> as a possible value of every enum. Show it as “unknown” and send it back unchanged.</li>
+    <li>Report <code>Deprecation</code>, and handle 410 without crashing.</li>
+    <li>To clear a field, send <code>null</code>. Leaving it out means “do not change”.</li>
+</ul>
+
+<h2 id="next">What to build next</h2>
+<p>In the order I would do it:</p>
+<ol>
+    <li><strong>Count requests per version</strong> and show them in the data browser, so you know who a date would hit.</li>
+    <li><strong>Catch the first three traps at upload:</strong> nested enums, changed defaults, and required fields becoming optional.</li>
+    <li><strong>Disable single configs.</strong></li>
+</ol>
+<p>Two things are needed before real use, whatever the order: the configs have to be stored permanently, and <code>POST /schemas</code> needs access control. At the moment anyone who can reach the server can switch off versions for everybody.</p>
+
+<footer>
+    <p>As of 13 December 2026. The behaviour described as existing was checked against the running server or in its code. Parts marked as a proposal do not exist yet. For the full schema format see <a href="../README.md">README.md</a>.</p>
+</footer>
+</main>
+</div>
+</body>
+</html>

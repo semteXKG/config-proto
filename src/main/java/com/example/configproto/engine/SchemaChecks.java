@@ -88,9 +88,26 @@ final class SchemaChecks {
                 checkSteps(previous, current, migrations.containsKey(previous.number()), errors);
             }
         }
+        versions.values().forEach(v -> checkRetire(v, versions.firstKey(), errors));
         int supportedFrom = checkSupportedFrom(versions, errors);
         checkRequiredStaysReadable(versions, migrations.keySet(), supportedFrom, errors);
         return errors;
+    }
+
+    private static void checkRetire(SchemaVersion version, int first, List<String> errors) {
+        RetirePlan plan = version.retire();
+        if (plan == null) {
+            return;
+        }
+        String at = "v" + version.number() + ".retire";
+        if (plan.olderThan() <= first || plan.olderThan() > version.number()) {
+            errors.add(at + ".olderThan: muss zwischen " + (first + 1) + " und " + version.number()
+                    + " liegen und betrifft alle Versionen davor, war " + plan.olderThan());
+        }
+        if (!new VersionPolicy(VersionStatus.SUPPORTED, plan.deprecatedFrom(), plan.readOnlyFrom(), plan.goneFrom())
+                .isInOrder()) {
+            errors.add(at + ": die Reihenfolge muss deprecatedFrom, readOnlyFrom, goneFrom sein");
+        }
     }
 
     /** @return älteste noch unterstützte Version, soweit gültig angegeben */

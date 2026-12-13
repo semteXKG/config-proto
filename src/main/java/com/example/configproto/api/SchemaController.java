@@ -53,16 +53,23 @@ public class SchemaController {
                     .put("status", policy.status().name())
                     .put("major", v.major())
                     .put("latest", v.number() == schema.registry().latestVersion());
-            if (policy.deprecation() != null) {
-                entry.put("deprecation", policy.deprecation().toString());
-            }
-            if (policy.sunset() != null) {
-                entry.put("sunset", policy.sunset().toString());
-            }
+            putDates(entry, policy);
             ArrayNode fields = entry.putArray("fields");
             v.fields().forEach(f -> fields.add(f.name()));
         }
         return out;
+    }
+
+    static void putDates(ObjectNode entry, VersionPolicy policy) {
+        if (policy.deprecation() != null) {
+            entry.put("deprecation", policy.deprecation().toString());
+        }
+        if (policy.readOnlyFrom() != null) {
+            entry.put("readOnlyFrom", policy.readOnlyFrom().toString());
+        }
+        if (policy.sunset() != null) {
+            entry.put("sunset", policy.sunset().toString());
+        }
     }
 
     /** Die Definition so, wie sie in der Datei steht bzw. hochgeladen wurde. */
@@ -80,9 +87,9 @@ public class SchemaController {
     /** Bytes statt {@code JsonNode}, weil {@link SchemaJson#parse} strenger liest (z.B. keine doppelten Schlüssel). */
     @PostMapping
     public ResponseEntity<JsonNode> add(@RequestBody byte[] body) {
-        ObjectNode definition = SchemaJson.parse(body);
-        Schema schema = service.addSchema(definition);
-        return ResponseEntity.created(URI.create(
-                "/schemas/" + schema.id() + "/versions/" + schema.registry().latestVersion())).body(definition);
+        Schema schema = service.addSchema(SchemaJson.parse(body));
+        int version = schema.registry().latestVersion();
+        return ResponseEntity.created(URI.create("/schemas/" + schema.id() + "/versions/" + version))
+                .body(schema.definition(version).orElseThrow()); // mit dem, was der Server ergänzt hat
     }
 }
