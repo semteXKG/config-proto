@@ -48,6 +48,7 @@ die Version steht, siehe [Was Clients vom Ende erfahren](#was-clients-vom-ende-e
 | `GET /schemas/{id}` | dasselbe für ein Schema |
 | `GET /schemas/{id}/versions/{version}` | Definition einer Version, wie sie in der Datei steht |
 | `POST /schemas` | neues Schema (unbekannte `id`, `version` 1) oder nächste Version eines vorhandenen |
+| `POST /schemas/preview` | zeigt, was `POST /schemas` mit demselben Body täte, und speichert nichts, siehe [Vorschau](#vorschau) |
 
 ## Datenbrowser
 
@@ -57,7 +58,8 @@ Läuft mit der App unter <http://localhost:8080/> und aktualisiert sich selbst:
   (`host` + `port` → `url`) mit Typ, Default, Mapping und Art der Migration.
 - **Configs:** Verlauf mit den Änderungen jeder Revision und der Version, über die geschrieben wurde. Darunter der
   Stand, wie ihn jede Version sieht, mit Markierung für Defaults und unvollständig sichtbare Werte.
-- **Neues Schema / Neue Version anlegen:** beides geht über `POST /schemas`.
+- **Neues Schema / Neue Version anlegen:** beides geht über `POST /schemas`. **Vorschau** zeigt vorher, was mit
+  den gespeicherten Configs passieren würde.
 - **Ändern / Neue Config:** schreibt über die normale API als Client einer beliebigen Version, auch mit If-Match auf
   eine alte Revision. Konflikte (409) und Ablehnungen (422) werden im Klartext angezeigt.
 
@@ -199,6 +201,22 @@ immer für beide Richtungen. `up` rechnet von der vorigen Version hierher, `down
 - **Was sich nicht umrechnen lässt, geht nicht still verloren:** Beim Hochladen wird die Version abgelehnt, beim Schreiben
   über eine alte Version gibt es 422, beim Lesen fehlt der Wert.
 - Ein `default` wird nicht umgerechnet; am neuen Feld in der neuen Einheit angeben.
+
+### Vorschau
+
+Eine hochgeladene Version lässt sich nicht mehr ändern. `POST /schemas/preview` nimmt dasselbe JSON, speichert nichts und
+antwortet für jede Config des Schemas:
+
+| Eigenschaft | Inhalt |
+|---|---|
+| `before`, `after` | Config in der bisher neuesten und in der neuen Version |
+| `problems` | weshalb die Version wegen dieser Config abgelehnt würde, mit Feld und Begründung |
+| `olderVersions` | was Clients älterer Versionen danach anders sähen (`changes`) oder weshalb sie die Config nicht mehr lesen könnten (`error`) |
+| `lostRevisions` | alte Revisionen, die aus der Historie fielen |
+
+`accepted` sagt, ob der Upload beim jetzigen Stand durchginge, `versions` zeigt Status und Zeitpunkte aller Versionen danach.
+Eine ungültige Definition ergibt denselben Fehler wie beim Hochladen. Geprüft werden nur die gespeicherten Configs: Was
+`down` mit einem Wert macht, den noch niemand gespeichert hat, zeigt die Vorschau nicht.
 
 ### Rechnen: `expr`
 

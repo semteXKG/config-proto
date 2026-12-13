@@ -4,10 +4,13 @@ import com.example.configproto.api.SchemaCatalog.Schema;
 import com.example.configproto.engine.Conflict;
 import com.example.configproto.engine.ConflictPolicy;
 import com.example.configproto.engine.MergePatch;
+import com.example.configproto.engine.SchemaPreview;
 import com.example.configproto.engine.SchemaUpgrade;
+import com.example.configproto.engine.SchemaVersion;
 import com.example.configproto.engine.UnprocessableException;
 import com.example.configproto.engine.UnprocessableException.Kind;
 import com.example.configproto.engine.VersionPolicy;
+import com.example.configproto.engine.VersionStatus;
 import com.example.configproto.engine.Violation;
 import com.example.configproto.engine.WritePipeline;
 import com.example.configproto.engine.WriteResult;
@@ -182,6 +185,48 @@ public class ConfigService {
                     next.id(), next.registry().latestVersion(), shortened);
         }
         return next;
+    }
+
+    /**
+     * @param schema  Stand des Schemas, wie er nach dem Hochladen wäre
+     * @param configs betroffene Configs, leer bei einem neuen Schema
+     */
+    record Preview(Schema schema, List<PreviewedConfig> configs) {
+
+        boolean accepted() {
+            return configs.stream().allMatch(c -> c.preview().problems().isEmpty());
+        }
+    }
+
+    /** @param lostRevisions alte Revisionen, die aus der Historie fielen, weil sie sich nicht umwandeln lassen */
+    record PreviewedConfig(String id, SchemaPreview preview, List<Long> lostRevisions) {
+    }
+
+    /** Zeigt, was {@link #addSchema} täte. Ändert nichts. Ungültige Definitionen ergeben dieselben Fehler wie dort. */
+    synchronized Preview previewSchema(ObjectNode definition) {
+        Schema next = schemas.with(definition);
+        Optional<Schema> known = schemas.find(next.id());
+        if (known.isEmpty()) {
+            return new Preview(next, List.of());
+        }
+        WritePipeline from = known.get().pipeline();
+        List<Integer> readable = known.get().registry().versions().stream().map(SchemaVersion::number)
+                .filter(k -> next.lifecycle().policy(k).status() != VersionStatus.GONE).toList();
+        return new Preview(next, store.ids(next.id()).stream().map(id -> new PreviewedConfig(id,
+                SchemaPreview.of(from, next.pipeline(), current(id).document(), readable),
+                lostRevisions(store.history(id), from, next.pipeline()))).toList());
+    }
+
+    /** Ab der jüngsten alten Revision, die sich nicht umwandeln lässt, fallen alle weg, siehe {@code transformAll}. */
+    private static List<Long> lostRevisions(List<Revision> history, WritePipeline from, WritePipeline to) {
+        for (int i = history.size() - 2; i >= 0; i--) {
+            List<Violation> found = new ArrayList<>();
+            SchemaUpgrade.lift(from, to, history.get(i).document(), found);
+            if (!found.isEmpty()) {
+                return history.subList(0, i + 1).stream().map(Revision::number).toList();
+            }
+        }
+        return List.of();
     }
 
     /** Liest Schemas und Store in einem zusammenpassenden Stand, ohne dass {@link #addSchema} dazwischenkommt. */

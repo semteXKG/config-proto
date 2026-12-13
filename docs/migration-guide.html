@@ -85,6 +85,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#changes">Every change at a glance</a>
     <a href="#traps">Accepted, but breaks later</a>
     <a href="#impossible">What is not possible</a>
+    <a href="#preview">Look before you upload</a>
     <a href="#recipe">Recipe for a breaking change</a>
     <a href="#disable">Switching things off</a>
     <a href="#auto">Going dark automatically</a>
@@ -176,6 +177,10 @@ v3:  { "name": "t", "default": 1000, "materializeDefault": false }</code></pre>
     <li><strong>Editing lists without IDs once they hold hidden data.</strong> Without an <code>id</code> in each item, the server cannot match old and new items and refuses the whole list. Give list items an <code>id</code> from the start.</li>
     <li><strong>Noticing a changed order.</strong> Reordering a list with IDs is not stored.</li>
 </ul>
+
+<h2 id="preview">Look before you upload</h2>
+<p>An uploaded version can't be changed any more. Send the same JSON to <code>POST /schemas/preview</code> first, or press “Vorschau” in the data browser. Nothing is stored. For every config you see it before and after, why it would block the upload, what clients on older versions would see differently, and which old revisions would be dropped.</p>
+<p>It only knows the configs stored right now. What <code>down</code> does with a value that nobody has stored yet doesn't show up.</p>
 
 <h2 id="recipe">Recipe for a breaking change</h2>
 <p>Never remove something in the same version that introduces its replacement. This example replaces the required field <code>name</code> with <code>serial</code>.</p>

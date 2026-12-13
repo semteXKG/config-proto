@@ -162,6 +162,36 @@ function showSchema(id) {
     };
 }
 
+/** Antwort von POST /schemas/preview. */
+function previewResult({ version, accepted, configs }) {
+    const changeText = c => `${c.path}: ${c.from === undefined ? 'fehlt' : JSON.stringify(c.from)} → `
+        + `${c.to === undefined ? 'fehlt' : JSON.stringify(c.to)}`;
+    const configBlock = config => [
+        h('h3', {}, config.id),
+        config.problems.length
+            ? [h('b', { class: 'error' }, 'Verhindert das Anlegen'),
+                h('ul', {}, config.problems.map(p => h('li', {}, `${p.path}: ${p.message}`)))]
+            : null,
+        h('div', { class: 'scroll' }, h('table', {},
+            h('tr', {}, h('th', {}, `Bisher (v${version - 1})`), h('th', {}, `Danach (v${version})`)),
+            h('tr', {}, [config.before, config.after].map(doc => h('td', {}, doc
+                ? h('code', { class: 'document' }, JSON.stringify(doc, null, 2)) : 'nicht umrechenbar'))))),
+        config.olderVersions.map(old => old.error
+            ? h('span', { class: 'note warn' }, `v${old.version} kann die Config nicht mehr lesen: ${old.error.path}: ${old.error.message}`)
+            : old.changes.length
+                ? h('span', { class: 'note warn' }, `v${old.version} sieht danach anders: ${old.changes.map(changeText).join('; ')}`)
+                : h('span', { class: 'note' }, `v${old.version} sieht dasselbe wie bisher`)),
+        config.lostRevisions.length
+            ? h('span', { class: 'note warn' }, `Aus dem Verlauf fallen die Revisionen ${config.lostRevisions.join(', ')}`) : null,
+    ];
+    return [
+        h('b', { class: accepted ? 'ok' : 'error' }, accepted
+            ? 'Vorschau: ließe sich so anlegen. Es wurde nichts gespeichert.'
+            : 'Vorschau: würde abgelehnt. Es wurde nichts gespeichert.'),
+        ...(configs.length ? configs.flatMap(configBlock).flat() : [h('div', {}, 'Es gibt noch keine Configs dieses Schemas.')]),
+    ];
+}
+
 /** Neue Version von schema, ohne schema ein ganz neues. */
 function showNewSchema(schema) {
     const version = schema ? schema.versions.at(-1).version + 1 : 1;
@@ -176,18 +206,19 @@ function showNewSchema(schema) {
             + `"retire": { "olderThan": ${version}, "readOnlyFrom": "2030-01-01T00:00:00Z", "goneFrom": "2030-03-01T00:00:00Z" }`]
         : ['Die id ist der eindeutige Name des Schemas: Kleinbuchstaben, Ziffern und Bindestriche. Sie bleibt für immer.',
             'Das Schema landet als <id>/v1.json im Schema-Ordner. Version 1 lässt sich danach nicht mehr ändern.'];
+    const post = (url, text) => request(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text,
+    });
     const form = editor([], h('div', {}, hints.map(hint => h('p', { class: 'muted' }, hint))),
         schema ? `Version ${version} anlegen` : 'Schema anlegen', async text => {
-            const answer = await request('/schemas', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text,
-            });
+            const answer = await post('/schemas', text);
             if (answer.response.ok) {
                 await loadSchemas();
                 form.body.value = initial;
                 location.hash = `#/schemas/${answer.json.id}`;
             }
             return answer;
-        });
+        }, text => post('/schemas/preview', text), previewResult);
     form.body.value = initial;
     return {
         nodes: [h('h1', {}, schema ? `Schema ${schema.id}: neue Version` : 'Neues Schema'), form.element],
@@ -323,11 +354,15 @@ function resultMessage({ response, json }) {
         details.length ? h('ul', {}, details.map(d => h('li', {}, d))) : h('div', {}, json?.message || json?.error || '')];
 }
 
-/** Gemeinsamer Rahmen: Eingabe, Hinweis, Absenden, Ergebnis. */
-function editor(controls, hint, buttonText, submit) {
+/**
+ * Gemeinsamer Rahmen: Eingabe, Hinweis, Absenden, Ergebnis.
+ * preview(text) ist ein zweiter Knopf, der nichts speichert; show(json) stellt sein Ergebnis dar.
+ */
+function editor(controls, hint, buttonText, submit, preview, show) {
     const body = h('textarea', { spellcheck: 'false', 'aria-label': 'JSON' });
     const result = h('div', { class: 'result', role: 'status' });
     const button = h('button', { class: 'primary' }, buttonText);
+    const previewButton = preview && h('button', {}, 'Vorschau');
     const element = h('form', {
         async onsubmit(event) {
             event.preventDefault();
@@ -337,17 +372,19 @@ function editor(controls, hint, buttonText, submit) {
                 result.replaceChildren(h('b', { class: 'error' }, 'Kein gültiges JSON'), h('div', {}, e.message));
                 return;
             }
+            const onlyPreview = previewButton && event.submitter === previewButton;
             button.disabled = true;
             try {
-                const answer = await submit(body.value);
-                result.replaceChildren(...resultMessage(answer).filter(Boolean));
+                const answer = await (onlyPreview ? preview : submit)(body.value);
+                result.replaceChildren(...(onlyPreview && answer.response.ok
+                    ? show(answer.json) : resultMessage(answer)).filter(Boolean));
             } catch {
                 result.replaceChildren(h('b', { class: 'error' }, 'Der Server ist nicht erreichbar'));
             } finally {
                 button.disabled = false;
             }
         },
-    }, h('div', { class: 'row' }, controls), hint, body, button, result);
+    }, h('div', { class: 'row' }, controls), hint, body, h('div', { class: 'buttons' }, previewButton, button), result);
     return { element, body, result };
 }
 

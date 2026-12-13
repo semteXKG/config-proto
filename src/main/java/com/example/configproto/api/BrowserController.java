@@ -112,16 +112,20 @@ public class BrowserController {
                 .put("writtenAt", revision.writtenAt().toString());
         out.set("stored", stored);
         if (previous != null) {
-            ArrayNode changes = out.putArray("changes");
-            for (Op op : JsonDiff.diff(previous.document(), stored)) {
-                ObjectNode change = changes.addObject().put("path", op.path().toString());
-                setIfPresent(change, "from", op.from());
-                setIfPresent(change, "to", op.to());
-            }
+            putChanges(out, JsonDiff.diff(previous.document(), stored));
         }
         ArrayNode views = out.putArray("views");
         pipeline.registry().versions().forEach(v -> views.add(view(stored, v, pipeline)));
         return out;
+    }
+
+    static void putChanges(ObjectNode out, List<Op> ops) {
+        ArrayNode changes = out.putArray("changes");
+        for (Op op : ops) {
+            ObjectNode change = changes.addObject().put("path", op.path().toString());
+            setIfPresent(change, "from", op.from());
+            setIfPresent(change, "to", op.to());
+        }
     }
 
     /** Scheitert eine Umrechnung, betrifft das nur diese Version; die anderen bleiben sichtbar. */
