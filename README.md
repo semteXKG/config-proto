@@ -141,7 +141,7 @@ unten), `supportedFrom` (älteste weiter unterstützte Version, siehe [Breaking 
 | Eigenschaft | Bedeutung |
 |---|---|
 | `name`, `type` | Typ: `"string"`, `"int"`, `{"enum": ["a", "b"]}`, `{"object": [Felder]}`, `{"array": Typ}`; Felder in Objekten kennen nur `name`, `type`, `required`, `default` |
-| `required` | Pflichtfeld. Ein neues braucht `default`, `derived` oder `"creatableFromOlder": false` |
+| `required` | Pflichtfeld. Ein neues braucht `default`, `derived` oder `"creatableFromOlder": false`. Ausnahme: Es benennt genau ein Pflichtfeld ohne `default` um |
 | `default` | fester Wert, wenn nichts gesetzt ist; gespeichert wird er nur mit `"materializeDefault": true` |
 | `derived` | Vorlage aus Feldern der vorigen Version, wenn nichts gesetzt ist: `"http://{host}[:{port}]"`. `[…]` entfällt, wenn darin ein Wert fehlt, `\\` hebt Sonderzeichen auf |
 | `replaces` | Felder der vorigen Version, an deren Stelle dieses tritt |
@@ -246,7 +246,8 @@ Was sich umrechnen lässt, rechnet die App um, und alte Clients merken nichts da
 
 | Änderung | Vorgehen |
 |---|---|
-| Umbenennen, zusammenlegen, aufteilen | `replaces`, bei Bedarf `migration` |
+| Umbenennen | `{ "name": "title", "type": "string", "required": true, "replaces": ["name"], "down": "map" }`; alte Clients lesen und schreiben den Wert weiter unter dem alten Namen |
+| Zusammenlegen, aufteilen | `replaces` mit `derived` oder `migration` |
 | Typ oder Einheit ändern | `migration` in beide Richtungen |
 | Neuer Enum-Wert | `enumDownMapping` |
 | Enum-Wert entfällt | zuerst die Configs ändern, die ihn noch nutzen; vorher wird die Version abgelehnt |
@@ -263,7 +264,12 @@ verlangt die App eine Entscheidung, sonst wird die Version abgelehnt (422) bzw. 
 ```
 
 Alte Clients lesen hier immer `entfallen` und können die übrigen Felder weiter ändern, aber weder `name` setzen noch
-Configs anlegen (422). Oder die alten Versionen enden:
+Configs anlegen (422).
+
+Der Ersatzwert kann auch aus einem anderen Feld kommen, z.B. `"expr": "code ? code : 'unbekannt'"`. Er gilt nur beim
+Lesen. Bedeutet das andere Feld dasselbe, ist es eine Umbenennung und gehört in `replaces`, dann geht auch Schreiben.
+
+Oder die alten Versionen enden:
 
 ```json
 { "id": "sensor", "version": 4, "major": true, "removes": ["name"], "supportedFrom": 4 }

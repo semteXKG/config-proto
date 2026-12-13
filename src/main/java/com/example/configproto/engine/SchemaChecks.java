@@ -199,8 +199,10 @@ final class SchemaChecks {
 
             if (isNew) {
                 // Regel 1: required ohne static/derived Default nur mit creatableFromOlder: false
-                if (f.required() && f.defaultSpec() instanceof None && f.creatableFromOlder()) {
-                    errors.add(id + ": required ohne static/derived Default ist nur mit creatableFromOlder: false erlaubt");
+                if (f.required() && f.defaultSpec() instanceof None && f.creatableFromOlder()
+                        && !renamesRequiredField(f, prev, cur)) {
+                    errors.add(id + ": required ohne static/derived Default ist nur mit creatableFromOlder: false erlaubt"
+                            + " oder wenn es genau ein Pflichtfeld ohne Default umbenennt");
                 }
                 // Regel 2: derived → down: drop
                 if (f.defaultSpec() instanceof Derived d) {
@@ -250,6 +252,19 @@ final class SchemaChecks {
                 errors.add(at + ": Feld '" + p.name() + "' entfällt ohne replaces – nur in einer Major-Version erlaubt");
             }
         }
+    }
+
+    /**
+     * Ob {@code f} ein Pflichtfeld unverändert oder per Enum-Mapping fortführt und deshalb auch aus älteren Versionen immer
+     * einen Wert bekommt. Ein Default des alten Felds reicht dafür nicht, er steht nicht im gespeicherten Dokument.
+     */
+    private static boolean renamesRequiredField(FieldDeclaration f, SchemaVersion prev, SchemaVersion cur) {
+        return f.replaces().size() == 1
+                && f.down().kind() != DownKind.DROP
+                && !DeclaredMigration.hasSteps(f, prev, cur)
+                && DeclaredMigration.reasonForOwnCode(f, prev).isEmpty()
+                && prev.field(f.replaces().get(0))
+                        .filter(old -> old.required() && !(old.defaultSpec() instanceof Static)).isPresent();
     }
 
     /** Was die Engine nicht aus der Deklaration ableiten kann, braucht eine eigene Migration. */

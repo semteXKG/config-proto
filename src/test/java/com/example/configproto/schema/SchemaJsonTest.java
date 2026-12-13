@@ -169,6 +169,40 @@ class SchemaJsonTest {
         registry(V1, "{\"version\":2,\"fields\":[{\"name\":\"host\",\"required\":true,\"default\":\"localhost\"}]}");
     }
 
+    private static final String TITLE = "\"fields\":[{\"name\":\"title\",\"type\":\"string\",\"required\":true,";
+
+    @Test
+    void aRequiredFieldStaysRequiredWhenItIsRenamed() {
+        WritePipeline p = new WritePipeline(registry(V1,
+                "{\"version\":2," + TITLE + "\"replaces\":[\"name\"],\"down\":\"map\"}]}"));
+
+        JsonNode stored = p.write(null, null, Json.parse("{\"name\":\"a\"}"), 1, ConflictPolicy.REJECT).document();
+        assertThat(stored).isEqualTo(Json.parse("{\"title\":\"a\"}"));
+        stored = p.write(stored, null, Json.parse("{\"name\":\"b\"}"), 1, ConflictPolicy.REJECT).document();
+        assertThat(stored).isEqualTo(Json.parse("{\"title\":\"b\"}"));
+        assertThat((JsonNode) p.view(stored, 1)).isEqualTo(Json.parse("{\"name\":\"b\"}"));
+        assertThatThrownBy(() -> p.write(null, null, Json.object(), 2, ConflictPolicy.REJECT))
+                .isInstanceOf(UnprocessableException.class);
+    }
+
+    @Test
+    void aRequiredEnumStaysRequiredWhenItIsReplaced() {
+        registry("{\"version\":1,\"fields\":[{\"name\":\"mode\",\"type\":{\"enum\":[\"a\"]},\"required\":true}]}", """
+                {"version":2,"fields":[{"name":"profile","type":{"enum":["A","B"]},"required":true,"replaces":["mode"],
+                  "down":"map","enumDownMapping":{"A":"a","B":"a"},"enumUpMapping":{"a":"A"}}]}""");
+    }
+
+    /** Überall sonst könnte der Wert fehlen, und ältere Clients könnten nichts mehr anlegen. */
+    @Test
+    void aRenameIsNoWayAroundTheDefaultWhenTheOldValueMayBeMissing() {
+        assertV2Rejected("creatableFromOlder", TITLE + "\"replaces\":[\"host\"],\"down\":\"map\"}]");
+        assertV2Rejected("creatableFromOlder", TITLE + "\"replaces\":[\"name\"],\"down\":\"drop\"}]");
+        // Der Default von v1 steht nicht im gespeicherten Dokument, title bliebe dort leer.
+        assertRejected("creatableFromOlder",
+                "{\"version\":1,\"fields\":[{\"name\":\"name\",\"type\":\"string\",\"required\":true,\"default\":\"d\"}]}",
+                "{\"version\":2," + TITLE + "\"replaces\":[\"name\"],\"down\":\"map\"}]}");
+    }
+
     @Test
     void templatesAndPatternsAreCheckedAgainstTheFields() {
         String url = "\"fields\":[{\"name\":\"url\",\"type\":\"string\",\"replaces\":[\"host\",\"port\"],";
