@@ -148,7 +148,7 @@ class MultipleSchemasApiTest {
         String gateway = created("gateway", "{\"name\":\"Tor\"}");
 
         // name entfällt nur bei gateway; die Configs von sensor haben weiter einen
-        upload("{\"id\":\"gateway\",\"version\":3,\"major\":true,\"removes\":[\"name\"]}").andExpect(status().isCreated());
+        upload("{\"id\":\"gateway\",\"version\":3,\"major\":true,\"removes\":[\"name\"],\"supportedFrom\":3}").andExpect(status().isCreated());
 
         assertThat(file("gateway/v3.json")).exists();
         mvc.perform(get(gateway)).andExpect(header().string(V, "3")).andExpect(jsonPath("$.name").doesNotExist());

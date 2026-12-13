@@ -133,7 +133,8 @@ Eigenschaften erhalten, `null` entfernt eine. Die Definitionen liefert
 `GET /schemas/{id}/versions/{version}`.
 
 **Version:** `id` (Schema, zu dem sie gehört), `version`, `fields`, `removes` (Namen ersatzlos entfallender Felder, nur mit `major`), `migration` (siehe
-unten), `major` (Standard: `false`). Unbekannte Eigenschaften sind Fehler, damit Tippfehler auffallen.
+unten), `supportedFrom` (älteste weiter unterstützte Version, siehe [Breaking Changes](#breaking-changes)), `major` (Standard:
+`false`). Unbekannte Eigenschaften sind Fehler, damit Tippfehler auffallen.
 
 **Feld:**
 
@@ -239,6 +240,44 @@ Für Bedingungen, Rechnungen über mehrere Felder und Änderungen in Objekten un
   Hochladen abgelehnt, wenn ein gespeicherter Wert so nicht erhalten bliebe.
 - Sieht eine alte Version nur einen Teil eines Felds (hier `labels` ohne `color`), gehört `"down": "lossy"` ans Feld.
 
+### Breaking Changes
+
+Was sich umrechnen lässt, rechnet die App um, und alte Clients merken nichts davon. Für den Rest:
+
+| Änderung | Vorgehen |
+|---|---|
+| Umbenennen, zusammenlegen, aufteilen | `replaces`, bei Bedarf `migration` |
+| Typ oder Einheit ändern | `migration` in beide Richtungen |
+| Neuer Enum-Wert | `enumDownMapping` |
+| Enum-Wert entfällt | zuerst die Configs ändern, die ihn noch nutzen; vorher wird die Version abgelehnt |
+| Neues Pflichtfeld | `default`. Gibt es keinen sinnvollen: `"creatableFromOlder": false` und vorhandene Configs mit `migration.up` füllen. Alte Clients können dann ändern, aber nichts Neues anlegen |
+| Pflichtfeld entfällt | Ersatzwert für alte Clients **oder** alte Versionen abschalten, siehe unten |
+| Feld bekommt eine andere Bedeutung | neues Schema mit eigener `id`; die Configs muss man selbst übertragen |
+
+**Pflichtfeld entfernen.** Alte Clients bekämen unvollständige Dokumente und könnten nichts mehr schreiben. Deshalb
+verlangt die App eine Entscheidung, sonst wird die Version abgelehnt (422) bzw. die App startet nicht:
+
+```json
+{ "id": "sensor", "version": 4, "major": true, "removes": ["name"],
+  "migration": { "down": [ { "set": "name", "expr": "'entfallen'" } ] } }
+```
+
+Alte Clients lesen hier immer `entfallen` und können die übrigen Felder weiter ändern, aber weder `name` setzen noch
+Configs anlegen (422). Oder die alten Versionen enden:
+
+```json
+{ "id": "sensor", "version": 4, "major": true, "removes": ["name"], "supportedFrom": 4 }
+```
+
+Alle Versionen vor `supportedFrom` sind sofort `GONE`, Lesen und Schreiben ergeben 410. Das geht auch ohne entferntes Feld,
+braucht immer `major`, gilt für alle späteren Versionen weiter und lässt sich nicht zurücknehmen. Es hat Vorrang vor dem
+Status unter `config.schemas`. Für einen sanften Übergang die alten Versionen dort vorher auf `DEPRECATED` mit `sunset`
+setzen.
+
+- `removes` löscht die Werte sofort aus allen Configs und ihrer Historie.
+- Geprüft werden nur Felder, die ganz entfallen. Wird ein Pflichtfeld **optional**, kann es in einzelnen Configs fehlen;
+  alte Clients lesen diese dann ohne das Feld.
+
 ### Regeln für neue Versionen
 
 **Was beim Hochladen passiert.** Gespeichert wird immer in der neuesten Version, also werden alle Configs dieses Schemas
@@ -255,8 +294,8 @@ Version. Danach liegt die Definition als Datei im Schema-Ordner.
 Der Endpunkt hat wie der ganze Prototyp keinen Zugriffsschutz. Wer ihn erreicht, kann das Schema für alle ändern und
 mit einem ungünstigen `pattern` oder `expr` die App ausbremsen. Er ist nur für vertrauenswürdige Absender gedacht.
 
-**Alte Dateien nicht löschen:** Jede Version baut auf der vorigen auf. Abgeschaltet wird eine Version über ihren Status
-(`GONE`).
+**Alte Dateien nicht löschen:** Jede Version baut auf der vorigen auf. Abgeschaltet wird eine Version mit
+`supportedFrom` in einer neueren oder über ihren Status (`GONE`).
 
 **Java statt JSON.** Nötig ist das kaum noch, geht aber weiterhin über die Schnittstelle `Migration`: als Spring-Bean
 `new SchemaMigration("sensor", Migration.of(…))` für den betroffenen Schritt registrieren und die Version als Datei zusammen damit ausliefern. Fehlt eines von beiden, startet

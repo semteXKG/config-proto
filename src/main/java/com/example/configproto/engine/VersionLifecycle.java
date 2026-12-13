@@ -2,7 +2,10 @@ package com.example.configproto.engine;
 
 import java.util.Map;
 
-/** Entscheidet anhand des Versionsstatus, ob gelesen bzw. geschrieben werden darf. */
+/**
+ * Entscheidet anhand des Versionsstatus, ob gelesen bzw. geschrieben werden darf. Was das Schema mit
+ * {@code supportedFrom} abschaltet, ist GONE, auch wenn die Betriebskonfiguration etwas anderes sagt.
+ */
 public final class VersionLifecycle {
 
     private final SchemaRegistry registry;
@@ -21,7 +24,9 @@ public final class VersionLifecycle {
 
     public VersionPolicy policy(int k) {
         registry.version(k);
-        return policies.getOrDefault(k, VersionPolicy.SUPPORTED);
+        VersionPolicy configured = policies.getOrDefault(k, VersionPolicy.SUPPORTED);
+        return k >= registry.supportedFrom() ? configured
+                : new VersionPolicy(VersionStatus.GONE, configured.deprecation(), configured.sunset());
     }
 
     public void checkReadable(int k) {

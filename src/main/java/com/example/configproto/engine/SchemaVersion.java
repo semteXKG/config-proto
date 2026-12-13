@@ -6,16 +6,18 @@ import java.util.Optional;
 /**
  * Eine Schema-Version mit allen in ihr sichtbaren Feldern.
  *
- * @param migration Umrechnungen gegenüber der vorigen Version, die sich nicht aus den Feldern ergeben
+ * @param migration     Umrechnungen gegenüber der vorigen Version, die sich nicht aus den Feldern ergeben
+ * @param supportedFrom älteste Version, die ab dieser noch unterstützt wird; {@code null}, wenn sich daran nichts ändert
  */
-public record SchemaVersion(int number, boolean major, List<FieldDeclaration> fields, MigrationSteps migration) {
+public record SchemaVersion(int number, boolean major, List<FieldDeclaration> fields, MigrationSteps migration,
+                            Integer supportedFrom) {
 
     public SchemaVersion {
         fields = List.copyOf(fields);
     }
 
     public SchemaVersion(int number, boolean major, List<FieldDeclaration> fields) {
-        this(number, major, fields, MigrationSteps.NONE);
+        this(number, major, fields, MigrationSteps.NONE, null);
     }
 
     public Optional<FieldDeclaration> field(String name) {

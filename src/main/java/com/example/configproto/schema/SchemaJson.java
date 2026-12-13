@@ -43,6 +43,7 @@ import java.util.regex.Pattern;
  *       eine. Enum-Mappings gehören zum jeweiligen Schritt und werden nicht übernommen.</li>
  *   <li>{@code removes}: Felder, die ersatzlos entfallen.</li>
  *   <li>{@code migration}: Umrechnungen, die sich nicht aus einem Feld ergeben, siehe {@link MigrationSteps}.</li>
+ *   <li>{@code supportedFrom}: schaltet alle Versionen vor der genannten ab.</li>
  *   <li>Alles andere bleibt, wie es war. Ein vergessenes Feld kann so nicht still verschwinden.</li>
  * </ul>
  *
@@ -60,7 +61,7 @@ public final class SchemaJson {
     /** Die ID ist zugleich Ordnername und Schlüssel unter {@code config.schemas}, daher keine Großbuchstaben. */
     private static final Pattern SCHEMA_ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
     private static final Set<String> VERSION_KEYS = Set.of("id", "version", "major", "fields", "removes",
-            "migration");
+            "migration", "supportedFrom");
     private static final Set<String> NESTED_KEYS = Set.of("name", "type", "required", "default");
     private static final Set<String> FIELD_KEYS = Set.of("name", "type", "required", "default", "derived",
             "materializeDefault", "replaces", "down", "downPattern", "downRule", "creatableFromOlder",
@@ -135,7 +136,8 @@ public final class SchemaJson {
             fields = reader.next(fields, definition, version);
             versions.add(new SchemaVersion(version, reader.bool(definition, "major", false, "v" + version),
                     fields.stream().map(Declared::declaration).toList(),
-                    reader.migration(definition, "v" + version + ".migration")));
+                    reader.migration(definition, "v" + version + ".migration"),
+                    reader.integer(definition, "supportedFrom", "v" + version)));
         }
         if (!reader.errors.isEmpty()) {
             throw new SchemaDefinitionException(reader.errors);
@@ -427,6 +429,19 @@ public final class SchemaJson {
             errors.add(at + ": " + key + " muss true oder false sein");
         }
         return value.asBoolean(fallback);
+    }
+
+    /** {@code null}, wenn nicht angegeben. */
+    private Integer integer(JsonNode node, String key, String at) {
+        JsonNode value = node.get(key);
+        if (value == null) {
+            return null;
+        }
+        if (!value.isInt()) {
+            errors.add(at + ": " + key + " muss eine Ganzzahl sein");
+            return null;
+        }
+        return value.asInt();
     }
 
     private String text(JsonNode node, String key, String fallback, String at) {

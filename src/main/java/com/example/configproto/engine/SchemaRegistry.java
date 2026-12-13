@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -53,6 +54,12 @@ public final class SchemaRegistry {
 
     public int oldestVersion() {
         return versions.firstKey();
+    }
+
+    /** Älteste Version, deren Clients noch bedient werden; alle davor sind durch {@code supportedFrom} abgeschaltet. */
+    public int supportedFrom() {
+        return versions.values().stream().map(SchemaVersion::supportedFrom).filter(Objects::nonNull)
+                .mapToInt(Integer::intValue).max().orElse(oldestVersion());
     }
 
     public List<SchemaVersion> versions() {

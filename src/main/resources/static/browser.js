@@ -336,7 +336,8 @@ function editor(controls, hint, buttonText, submit) {
 }
 
 function writeForm(id, schema, revisions, onSaved) {
-    const version = h('select', {}, versionOptions(schema, schema.versions[0]));
+    const writable = schema.versions.find(v => v.status === 'SUPPORTED' || v.status === 'DEPRECATED');
+    const version = h('select', {}, versionOptions(schema, writable));
     const method = h('select', {}, h('option', { value: 'PUT' }, 'Ganzes Objekt (PUT)'),
         h('option', { value: 'PATCH' }, 'Nur Änderungen (PATCH)'));
     const ifMatch = h('select', {});

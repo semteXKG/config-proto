@@ -15,6 +15,7 @@ import com.example.configproto.engine.MigrationSteps.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -22,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Prüfregeln für Schema-Deklarationen, ausgeführt beim Start (später in CI). Liefert alle Fehler auf einmal.
@@ -86,7 +88,74 @@ final class SchemaChecks {
                 checkSteps(previous, current, migrations.containsKey(previous.number()), errors);
             }
         }
+        int supportedFrom = checkSupportedFrom(versions, errors);
+        checkRequiredStaysReadable(versions, migrations.keySet(), supportedFrom, errors);
         return errors;
+    }
+
+    /** @return älteste noch unterstützte Version, soweit gültig angegeben */
+    private static int checkSupportedFrom(NavigableMap<Integer, SchemaVersion> versions, List<String> errors) {
+        int limit = versions.firstKey();
+        int limitedIn = limit;
+        for (SchemaVersion v : versions.values()) {
+            Integer from = v.supportedFrom();
+            if (from == null) {
+                continue;
+            }
+            String at = "v" + v.number() + ".supportedFrom";
+            if (from < 1 || from > v.number()) {
+                errors.add(at + ": muss zwischen 1 und " + v.number() + " liegen, war " + from);
+            } else if (from < limit && limitedIn > versions.firstKey()) {
+                errors.add(at + ": v" + from + " ist seit v" + limitedIn + " abgeschaltet und lässt sich nicht "
+                        + "wieder aufnehmen");
+            } else if (from > limit) {
+                if (!v.major()) {
+                    errors.add(at + ": schaltet ältere Versionen ab und erfordert eine Major-Version");
+                }
+                limit = from;
+                limitedIn = v.number();
+            }
+        }
+        return limit;
+    }
+
+    /**
+     * Ein Client, dessen Version ein Pflichtfeld hat, muss es auch lesen können. Sonst bekäme er unvollständige Dokumente
+     * und könnte nichts mehr schreiben, obwohl seine Version als unterstützt gilt.
+     */
+    private static void checkRequiredStaysReadable(NavigableMap<Integer, SchemaVersion> versions, Set<Integer> ownMigrations,
+                                                   int supportedFrom, List<String> errors) {
+        // Fehler zusammengefasst je Feld und Version, in der es verloren geht
+        Map<String, List<Integer>> affected = new LinkedHashMap<>();
+        for (SchemaVersion v : versions.tailMap(supportedFrom).values()) {
+            for (FieldDeclaration f : v.fields()) {
+                if (f.required() && !(f.defaultSpec() instanceof Static)) { // ein Default steht beim Lesen immer da
+                    lostIn(f.name(), v.number(), versions, ownMigrations).ifPresent(lost -> affected
+                            .computeIfAbsent("v" + lost + ": '" + f.name() + "'", x -> new ArrayList<>()).add(v.number()));
+                }
+            }
+        }
+        affected.forEach((field, in) -> errors.add(field + " ist in "
+                + in.stream().map(k -> "v" + k).collect(Collectors.joining(", "))
+                + " Pflicht, hätte dort aber keinen Wert mehr. Entweder unter migration.down einen Ersatzwert setzen oder "
+                + "mit \"supportedFrom\": " + (in.get(in.size() - 1) + 1) + " ältere Versionen abschalten"));
+    }
+
+    /** Version, ab der das Feld für Clients in {@code v} keinen Wert mehr bekommt; leer, wenn es immer einen geben kann. */
+    private static Optional<Integer> lostIn(String name, int v, NavigableMap<Integer, SchemaVersion> versions,
+                                            Set<Integer> ownMigrations) {
+        SchemaVersion next = versions.get(v + 1);
+        if (next == null || ownMigrations.contains(v) || MigrationSteps.targets(next.migration().down()).contains(name)) {
+            return Optional.empty();
+        }
+        if (next.has(name)) {
+            return lostIn(name, v + 1, versions, ownMigrations);
+        }
+        return next.fields().stream()
+                .filter(f -> f.replaces().contains(name) && f.since() == v + 1 && f.down().kind() != DownKind.DROP)
+                .findFirst()
+                .map(f -> lostIn(f.name(), v + 1, versions, ownMigrations))
+                .orElse(Optional.of(v + 1));
     }
 
     /** Enum-Werte und statische Defaults, auch in verschachtelten Objekten. */

@@ -284,4 +284,25 @@ class SchemaUploadApiTest {
                 .content("{\"name\":\"y\"}")).andExpect(status().isOk());
         mvc.perform(get(location)).andExpect(jsonPath("$.zone").value("eu"));
     }
+
+    @Test
+    void removingARequiredFieldEitherNeedsAReplacementOrEndsSupport() throws Exception {
+        String location = create(3, Fixtures.STORED);
+        String v4 = "{\"id\":\"sensor\",\"version\":4,\"major\":true,\"removes\":[\"name\"]";
+
+        upload(v4 + "}").andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errors", hasItem(containsString("supportedFrom"))));
+        assertThat(file(4)).doesNotExist();
+        mvc.perform(get(location).header(V, 1)).andExpect(jsonPath("$.name").value("Sensor Halle 3"));
+
+        upload(v4 + ",\"supportedFrom\":4}").andExpect(status().isCreated());
+        mvc.perform(get(location)).andExpect(status().isOk()).andExpect(header().string(V, "4"));
+        for (int old = 1; old <= 3; old++) {
+            mvc.perform(get(location).header(V, old)).andExpect(status().isGone());
+            patchConfig(location, old, "{}").andExpect(status().isGone())
+                    .andExpect(jsonPath("$.versionStatus").value("GONE"));
+        }
+        mvc.perform(get("/schemas/sensor")).andExpect(jsonPath("$.versions[0].status").value("GONE"))
+                .andExpect(jsonPath("$.versions[3].status").value("SUPPORTED"));
+    }
 }
